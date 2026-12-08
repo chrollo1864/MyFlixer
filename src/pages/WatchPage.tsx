@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Star, 
   Calendar, 
@@ -34,6 +34,17 @@ export const WatchPage: React.FC = () => {
   } = useApp();
 
   const [relatedMovies, setRelatedMovies] = useState<Movie[]>([]);
+  const playerSectionRef = useRef<HTMLDivElement>(null);
+
+  const scrollToPlayer = () => {
+    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.requestAnimationFrame(() => {
+      playerSectionRef.current?.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start'
+      });
+    });
+  };
 
   useEffect(() => {
     if (selectedMovie) {
@@ -110,17 +121,19 @@ export const WatchPage: React.FC = () => {
         </div>
 
         {/* Video Player */}
-        <MoviePlayer 
-          key={selectedMovie.id}
-          movie={selectedMovie} 
-          activeEpisodeTitle={activeEpisode ? `S${selectedSeasonNumber} E${selectedEpisodeNumber}: ${activeEpisode.title}` : undefined}
-          activeSeasonNumber={selectedSeasonNumber}
-          activeEpisodeNumber={selectedEpisodeNumber}
-          hasPrevEpisode={hasPrevEpisode}
-          hasNextEpisode={hasNextEpisode}
-          onPrevEpisode={handlePrevEpisode}
-          onNextEpisode={handleNextEpisode}
-        />
+        <div ref={playerSectionRef} className="scroll-mt-20 sm:scroll-mt-24">
+          <MoviePlayer 
+            key={selectedMovie.id}
+            movie={selectedMovie} 
+            activeEpisodeTitle={activeEpisode ? `S${selectedSeasonNumber} E${selectedEpisodeNumber}: ${activeEpisode.title}` : undefined}
+            activeSeasonNumber={selectedSeasonNumber}
+            activeEpisodeNumber={selectedEpisodeNumber}
+            hasPrevEpisode={hasPrevEpisode}
+            hasNextEpisode={hasNextEpisode}
+            onPrevEpisode={handlePrevEpisode}
+            onNextEpisode={handleNextEpisode}
+          />
+        </div>
 
         {/* TV Series Episode Drawer (if TV Show) */}
         {selectedMovie.type === 'tv' && selectedMovie.seasons && selectedMovie.seasons.length > 0 && (
@@ -131,6 +144,7 @@ export const WatchPage: React.FC = () => {
             onSelectEpisode={(sNum, eNum) => {
               setSelectedSeasonNumber(sNum);
               setSelectedEpisodeNumber(eNum);
+              scrollToPlayer();
             }}
           />
         )}

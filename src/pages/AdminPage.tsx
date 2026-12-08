@@ -14,7 +14,8 @@ import {
   ShieldCheck,
   CheckCircle2,
   HardDrive,
-  CreditCard
+  CreditCard,
+  KeyRound
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { api } from '../services/api';
@@ -25,6 +26,7 @@ import { DashboardOverviewTab } from '../components/admin/DashboardOverviewTab';
 import { ThemeOptionsTab } from '../components/admin/ThemeOptionsTab';
 import { MediaManagementTab } from '../components/admin/MediaManagementTab';
 import { TmdbImporterTab } from '../components/admin/TmdbImporterTab';
+import { MpdKeyImporterTab } from '../components/admin/MpdKeyImporterTab';
 import { UserManagementTab } from '../components/admin/UserManagementTab';
 import { SubscriptionSettingsTab } from '../components/admin/SubscriptionSettingsTab';
 
@@ -40,7 +42,7 @@ export const AdminPage: React.FC = () => {
     refreshCurrentUser
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'theme-options' | 'media' | 'tmdb' | 'users' | 'subscriptions'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'theme-options' | 'media' | 'tmdb' | 'mpd-importer' | 'users' | 'subscriptions'>('overview');
   const [themeOptionsSubSection, setThemeOptionsSubSection] = useState<string>('general');
   const [moviesList, setMoviesList] = useState<Movie[]>([]);
   const [usersList, setUsersList] = useState<AdminUser[]>([]);
@@ -265,6 +267,18 @@ export const AdminPage: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('mpd-importer')}
+            className={`w-full text-left px-3.5 py-2.5 rounded-2xl text-xs font-semibold flex items-center gap-2.5 transition-all cursor-pointer ${
+              activeTab === 'mpd-importer'
+                ? 'bg-gradient-flixer text-white shadow-lg'
+                : 'text-[#b2b1ad] hover:text-white hover:bg-[#242832]'
+            }`}
+          >
+            <KeyRound className="w-4 h-4 text-[#db6937]" />
+            <span>MPD &amp; Key Importer</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('users')}
             className={`w-full text-left px-3.5 py-2.5 rounded-2xl text-xs font-semibold flex items-center justify-between gap-2.5 transition-all cursor-pointer ${
               activeTab === 'users'
@@ -351,6 +365,15 @@ export const AdminPage: React.FC = () => {
                   ? prev.map(movie => movie.id === newMovie.id ? newMovie : movie)
                   : [newMovie, ...prev]);
               }}
+              showToast={showToast}
+            />
+          )}
+
+          {activeTab === 'mpd-importer' && (
+            <MpdKeyImporterTab
+              movies={moviesList}
+              onUpdateMovie={handleUpdateMovie}
+              onPreviewMovie={(id) => navigateTo('watch', id)}
               showToast={showToast}
             />
           )}

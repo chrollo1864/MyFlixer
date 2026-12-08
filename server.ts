@@ -236,6 +236,12 @@ function requireAuthenticated(req: Request, res: Response, next: express.NextFun
 
 async function checkPlaybackAccess(req: Request): Promise<{ status: 401 | 403; error: string; code: string } | null> {
   const session = getSessionUser(req);
+  const account = session && USERS_STORE[session.username];
+  if (session && (!account || account.status !== 'active')) {
+    return { status: 401, error: 'Sign in with an active account to watch.', code: 'AUTH_REQUIRED' };
+  }
+  if (account?.role === 'Administrator') return null;
+
   const settingsResult = await database.query(
     `SELECT
       COALESCE((data->'general'->>'subscriptionModeEnabled')::boolean, false) AS subscription_mode_enabled,
@@ -245,28 +251,19 @@ async function checkPlaybackAccess(req: Request): Promise<{ status: 401 | 403; e
   );
   const subscriptionModeEnabled = settingsResult.rows[0]?.subscription_mode_enabled === true;
   const guestBrowsingEnabled = settingsResult.rows[0]?.guest_browsing_enabled !== false;
-  const accountResult = session
-    ? await database.query(
-      `SELECT u.status, s.status AS subscription_status, s.expires_at
-       FROM myflixer_users u
-       LEFT JOIN myflixer_subscriptions s ON s.username = u.username
-       WHERE u.username = $1`,
-      [session.username]
-    )
-    : null;
-  const account = accountResult?.rows[0];
-
-  if (session && (!account || account.status !== 'active')) {
-    return { status: 401, error: 'Sign in with an active account to watch.', code: 'AUTH_REQUIRED' };
-  }
-  if (subscriptionModeEnabled && !account) {
-    return { status: 401, error: 'Sign in and subscribe to watch this title.', code: 'AUTH_REQUIRED' };
-  }
-  if (subscriptionModeEnabled && (
-    account.subscription_status !== 'active'
-    || (account.expires_at && new Date(account.expires_at).getTime() <= Date.now())
-  )) {
-    return { status: 403, error: 'An active subscription is required to watch this title.', code: 'SUBSCRIPTION_REQUIRED' };
+  if (subscriptionModeEnabled) {
+    if (!account) {
+      return { status: 401, error: 'Sign in and subscribe to watch this title.', code: 'AUTH_REQUIRED' };
+    }
+    const subscriptionResult = await database.query(
+      'SELECT status, expires_at FROM myflixer_subscriptions WHERE username = $1',
+      [account.username]
+    );
+    const subscription = subscriptionResult.rows[0];
+    if (!subscription || subscription.status !== 'active'
+      || (subscription.expires_at && new Date(subscription.expires_at).getTime() <= Date.now())) {
+      return { status: 403, error: 'An active subscription is required to watch this title.', code: 'SUBSCRIPTION_REQUIRED' };
+    }
   }
   if (!subscriptionModeEnabled && !account && !guestBrowsingEnabled) {
     return { status: 401, error: 'Sign in to watch this title.', code: 'AUTH_REQUIRED' };

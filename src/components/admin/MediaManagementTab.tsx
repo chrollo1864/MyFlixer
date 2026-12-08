@@ -15,11 +15,14 @@ import {
   X,
   Sparkles,
   SlidersHorizontal,
-  Bookmark
+  Bookmark,
+  KeyRound
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { Movie } from '../../types/movie';
 import { getCatalogCountries, getCatalogGenres } from '../../services/catalogOptions';
+import { MpdKeyImporterPanel } from './MpdKeyImporterPanel';
+import { applyEntriesToSeasons, applyEntriesToSources } from '../../services/mpdKeyImporter';
 
 const getPlaylistSourceType = (value: string): 'hls' | 'dash' | undefined => {
   try {
@@ -88,6 +91,8 @@ export const MediaManagementTab: React.FC<MediaManagementTabProps> = ({
   const [tmdbError, setTmdbError] = useState('');
   const [isSavingMedia, setIsSavingMedia] = useState(false);
   const [formError, setFormError] = useState('');
+  const [showSourceImporter, setShowSourceImporter] = useState(false);
+  const [showEpisodeImporter, setShowEpisodeImporter] = useState(false);
   const uploadImage = async (file: File | undefined, setter: (url: string) => void) => {
     if (!file) return;
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024) {
@@ -129,6 +134,8 @@ export const MediaManagementTab: React.FC<MediaManagementTabProps> = ({
     setTmdbError('');
     setFormError('');
     setIsSavingMedia(false);
+    setShowSourceImporter(false);
+    setShowEpisodeImporter(false);
     setFormTitle('');
     setFormType('movie');
     setFormYear(2024);
@@ -155,6 +162,8 @@ export const MediaManagementTab: React.FC<MediaManagementTabProps> = ({
     setTmdbResults([]);
     setTmdbError('');
     setFormError('');
+    setShowSourceImporter(false);
+    setShowEpisodeImporter(false);
     setFormTitle(movie.title);
     setFormType(movie.type);
     setFormYear(movie.year);
@@ -705,9 +714,47 @@ export const MediaManagementTab: React.FC<MediaManagementTabProps> = ({
                 </div>
 
                 <section className="sm:col-span-2 min-w-0 rounded-xl border border-[#3e4555] bg-[#1a1c23] p-3 space-y-3">
-                  <div className="flex items-center justify-between"><label className="font-semibold text-white">Playback sources</label>
-                    <button type="button" onClick={() => setFormSources(rows => [...rows, {id:`source-${Date.now()}`,name:`Source ${rows.length+1}`,url:'',sourceType:'embed',isDefault:rows.length===0,isActive:true}])} className="rounded-lg bg-[#343b4a] px-2.5 py-1.5 text-white">Add source</button>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><label className="font-semibold text-white">Playback sources</label>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => setShowSourceImporter(open => !open)} className="inline-flex items-center gap-1.5 rounded-lg bg-[#242832] border border-[#4f83d3]/50 px-2.5 py-1.5 text-[#8ab4ff] hover:text-white cursor-pointer">
+                        <KeyRound className="w-3.5 h-3.5 text-[#db6937]" />
+                        <span>{showSourceImporter ? 'Hide MPD Importer' : 'Import MPD & Keys'}</span>
+                      </button>
+                      <button type="button" onClick={() => setFormSources(rows => [...rows, {id:`source-${Date.now()}`,name:`Source ${rows.length+1}`,url:'',sourceType:'embed',isDefault:rows.length===0,isActive:true}])} className="rounded-lg bg-[#343b4a] px-2.5 py-1.5 text-white cursor-pointer">Add source</button>
+                    </div>
                   </div>
+                  {showSourceImporter && (
+                    <MpdKeyImporterPanel
+                      mode="sources"
+                      onClose={() => setShowSourceImporter(false)}
+                      onApplySources={(entries, opts) => {
+                        const existing = formSources.map(source => ({
+                          id: source.id,
+                          name: source.name,
+                          quality: '1080p HD',
+                          speed: 'Fast',
+                          embedUrl: source.url,
+                          sourceType: source.sourceType as any,
+                          isDefault: source.isDefault,
+                          isActive: source.isActive,
+                          clearKeyId: source.clearKeyId,
+                          clearKey: source.clearKey
+                        }));
+                        const merged = applyEntriesToSources(existing, entries, opts);
+                        setFormSources(merged.map(source => ({
+                          id: source.id,
+                          name: source.name,
+                          url: source.embedUrl,
+                          sourceType: source.sourceType || 'dash',
+                          isDefault: source.isDefault ?? false,
+                          isActive: source.isActive !== false,
+                          clearKeyId: source.clearKeyId || '',
+                          clearKey: source.clearKey || ''
+                        })));
+                        setShowSourceImporter(false);
+                      }}
+                    />
+                  )}
                   {formSources.map((source, index) => <div key={source.id} className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border border-[#343b4a] p-2 sm:grid-cols-2">
                     <input aria-label="Source name" value={source.name} onChange={e=>setFormSources(rows=>rows.map((row,i)=>i===index?{...row,name:e.target.value}:row))} placeholder="Name" className="w-full min-w-0 rounded-lg bg-[#242832] p-2 text-white" />
                     <input aria-label="Streaming URL" type="url" value={source.url} onChange={e=>setFormSources(rows=>rows.map((row,i)=>i===index?{...row,url:e.target.value,sourceType:getPlaylistSourceType(e.target.value) || row.sourceType}:row))} placeholder="https://..." className="w-full min-w-0 rounded-lg bg-[#242832] p-2 font-mono text-white" />
@@ -752,9 +799,27 @@ export const MediaManagementTab: React.FC<MediaManagementTabProps> = ({
                 </section>
 
                 {formType === 'tv' && <section className="sm:col-span-2 min-w-0 rounded-xl border border-[#3e4555] bg-[#1a1c23] p-3 space-y-3">
-                  <div className="flex items-center justify-between"><label className="font-semibold text-white">Seasons and episode sources</label>
-                    <button type="button" onClick={()=>setFormSeasons(rows=>[...rows,{seasonNumber:rows.length+1,title:`Season ${rows.length+1}`,episodes:[]}])} className="rounded-lg bg-[#343b4a] px-2.5 py-1.5 text-white">Add season</button>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><label className="font-semibold text-white">Seasons and episode sources</label>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => setShowEpisodeImporter(open => !open)} className="inline-flex items-center gap-1.5 rounded-lg bg-[#242832] border border-[#4f83d3]/50 px-2.5 py-1.5 text-[#8ab4ff] hover:text-white cursor-pointer">
+                        <KeyRound className="w-3.5 h-3.5 text-[#db6937]" />
+                        <span>{showEpisodeImporter ? 'Hide MPD Importer' : 'Import Episode MPD & Keys'}</span>
+                      </button>
+                      <button type="button" onClick={()=>setFormSeasons(rows=>[...rows,{seasonNumber:rows.length+1,title:`Season ${rows.length+1}`,episodes:[]}])} className="rounded-lg bg-[#343b4a] px-2.5 py-1.5 text-white cursor-pointer">Add season</button>
+                    </div>
                   </div>
+                  {showEpisodeImporter && (
+                    <MpdKeyImporterPanel
+                      mode="episodes"
+                      seasons={formSeasons}
+                      onClose={() => setShowEpisodeImporter(false)}
+                      onApplyEpisodes={(entries, opts) => {
+                        const { seasons: updated } = applyEntriesToSeasons(formSeasons, entries, opts);
+                        setFormSeasons(updated);
+                        setShowEpisodeImporter(false);
+                      }}
+                    />
+                  )}
                   {formSeasons.map((season,si)=><details key={`${season.seasonNumber}-${si}`} className="min-w-0 rounded-lg border border-[#343b4a] p-2" open>
                     <summary className="cursor-pointer text-white font-semibold">Season {season.seasonNumber}: {season.title}</summary>
                     <div className="space-y-2 mt-2">

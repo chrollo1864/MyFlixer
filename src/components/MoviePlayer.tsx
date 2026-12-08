@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import 'shaka-player/dist/controls.css';
 import { 
   Play, 
+  Pause,
   Lightbulb, 
   Heart, 
   Flag, 
@@ -11,9 +12,14 @@ import {
   Check, 
   Maximize,
   Volume2,
+  VolumeX,
   SkipBack,
   SkipForward,
+  RotateCw,
   RotateCcw,
+  Settings,
+  Captions,
+  ChevronLeft,
   ShieldAlert,
   X,
   LoaderCircle
@@ -34,6 +40,23 @@ interface MoviePlayerProps {
 }
 
 const MPD_REQUEST_BLOCKED = 'MPD_REQUEST_BLOCKED';
+
+function getPlayerErrorMessage(error: unknown): string {
+  if (typeof error === 'string' && error.trim()) return error;
+  if (error && typeof error === 'object' && 'code' in error
+    && (typeof error.code === 'number' || typeof error.code === 'string')
+    && Number(error.code) === 6001) {
+    return 'This browser cannot provide the ClearKey DRM configuration required by this DASH stream. Enable Encrypted Media Extensions (EME) or use a browser that supports ClearKey.';
+  }
+  if (error instanceof Error || (error && typeof error === 'object' && 'message' in error)) {
+    if (typeof error.message === 'string' && error.message.trim()) return error.message;
+  }
+  if (error && typeof error === 'object' && 'code' in error
+    && (typeof error.code === 'number' || typeof error.code === 'string')) {
+    return `DASH playback failed (Shaka error ${error.code}).`;
+  }
+  return 'The browser could not initialize the streaming player.';
+}
 
 export const MoviePlayer: React.FC<MoviePlayerProps> = ({ 
   movie, 
@@ -98,6 +121,18 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     };
   const [isCopied, setIsCopied] = useState(false);
   const [playbackUrl, setPlaybackUrl] = useState('');
+  const [videoPaused, setVideoPaused] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [playbackTime, setPlaybackTime] = useState(0);
+  const [playbackDuration, setPlaybackDuration] = useState(0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsView, setSettingsView] = useState<'main' | 'quality' | 'speed'>('main');
+  const [qualityTracks, setQualityTracks] = useState<Array<{ id: number; height: number }>>([]);
+  const [selectedQuality, setSelectedQuality] = useState('Auto');
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [hasCaptions, setHasCaptions] = useState(false);
+  const [captionsEnabled, setCaptionsEnabled] = useState(false);
   const [authorizedSourceType, setAuthorizedSourceType] = useState<StreamingServer['sourceType']>();
   const [authorizedClearKey, setAuthorizedClearKey] = useState<{ id: string; key: string }>();
   const [playbackError, setPlaybackError] = useState<string | null>(null);
@@ -107,9 +142,39 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoContainerRef = useRef<HTMLDivElement>(null);
   const shakaPlayerRef = useRef<any>(null);
+  const controlsHideTimerRef = useRef<number | null>(null);
   const lastProgressUpdateRef = useRef(0);
   const resumeOnMetadataRef = useRef(false);
   const resumePositionRef = useRef<number | null>(null);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    if (controlsHideTimerRef.current !== null) {
+      window.clearTimeout(controlsHideTimerRef.current);
+      controlsHideTimerRef.current = null;
+    }
+    if (isPlaying && !videoPaused && !isSettingsOpen) {
+      controlsHideTimerRef.current = window.setTimeout(() => setControlsVisible(false), 2500);
+    }
+  }, [isPlaying, videoPaused, isSettingsOpen]);
+
+  useEffect(() => {
+    if (!isPlaying || videoPaused || isSettingsOpen || playbackError) {
+      if (controlsHideTimerRef.current !== null) {
+        window.clearTimeout(controlsHideTimerRef.current);
+        controlsHideTimerRef.current = null;
+      }
+      setControlsVisible(true);
+      return;
+    }
+    revealControls();
+    return () => {
+      if (controlsHideTimerRef.current !== null) {
+        window.clearTimeout(controlsHideTimerRef.current);
+        controlsHideTimerRef.current = null;
+      }
+    };
+  }, [isPlaying, videoPaused, isSettingsOpen, playbackError, revealControls]);
 
   const dismissPlaybackError = useCallback(() => {
     setPlaybackError(null);
@@ -118,6 +183,78 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setAuthorizedSourceType(undefined);
     setAuthorizedClearKey(undefined);
   }, []);
+
+  const seekBy = (seconds: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.currentTime = Math.max(0, Math.min(video.duration || Infinity, video.currentTime + seconds));
+  };
+
+  const formatPlaybackTime = (seconds: number) => {
+    if (!Number.isFinite(seconds)) return '0:00';
+    const total = Math.floor(seconds);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    const remainder = total % 60;
+    return hours > 0
+      ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
+      : `${minutes}:${String(remainder).padStart(2, '0')}`;
+  };
+
+  const handleQualityChange = (quality: string, trackId?: number) => {
+    const player = shakaPlayerRef.current;
+    if (quality === 'Auto') {
+      player?.configure({ abr: { enabled: true } });
+    } else if (player && trackId !== undefined) {
+      const track = player.getVariantTracks().find((item: { id: number }) => item.id === trackId);
+      if (track) {
+        player.configure({ abr: { enabled: false } });
+        player.selectVariantTrack(track, true);
+      }
+    }
+    setSelectedQuality(quality);
+    setSettingsView('main');
+  };
+
+  const handleCaptionsToggle = () => {
+    const player = shakaPlayerRef.current;
+    if (player) {
+      const tracks = player.getTextTracks();
+      if (tracks.length === 0) {
+        setHasCaptions(false);
+        showToast('No subtitle tracks were found in this stream manifest.');
+        return;
+      }
+      setHasCaptions(true);
+      const enabled = !captionsEnabled;
+      if (enabled) {
+        const selectedTrack = tracks.find((track: { active: boolean }) => track.active) || tracks[0];
+        if (selectedTrack) player.selectTextTrack(selectedTrack);
+      } else {
+        player.selectTextTrack(null);
+      }
+      setCaptionsEnabled(enabled);
+      return;
+    }
+    const tracks = videoRef.current?.textTracks;
+    if (!tracks || tracks.length === 0) {
+      setHasCaptions(false);
+      showToast('No subtitle tracks are available for this video.');
+      return;
+    }
+    setHasCaptions(true);
+    const enabled = !captionsEnabled;
+    Array.from(tracks).forEach(track => {
+      track.mode = enabled ? 'showing' : 'hidden';
+    });
+    setCaptionsEnabled(enabled);
+  };
+
+  const handlePlaybackRateChange = (rate: number) => {
+    if (videoRef.current) videoRef.current.playbackRate = rate;
+    setPlaybackRate(rate);
+    setSettingsView('main');
+  };
 
   const toggleFullscreen = useCallback(async () => {
     const container = videoContainerRef.current;
@@ -183,6 +320,16 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     playbackRequestRef.current += 1;
     setSelectedServerId(preferredServer?.id || 'default');
     setIsPlaying(false);
+    setVideoPaused(true);
+    setPlaybackTime(0);
+    setPlaybackDuration(0);
+    setIsSettingsOpen(false);
+    setSettingsView('main');
+    setQualityTracks([]);
+    setSelectedQuality('Auto');
+    setPlaybackRate(1);
+    setHasCaptions(false);
+    setCaptionsEnabled(false);
     setPlaybackUrl('');
     setAuthorizedSourceType(undefined);
     setAuthorizedClearKey(undefined);
@@ -205,6 +352,16 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     const requestId = ++playbackRequestRef.current;
     setIsAuthorizing(true);
     setPlaybackError(null);
+    setVideoPaused(true);
+    setPlaybackTime(0);
+    setPlaybackDuration(0);
+    setIsSettingsOpen(false);
+    setSettingsView('main');
+    setQualityTracks([]);
+    setSelectedQuality('Auto');
+    setPlaybackRate(1);
+    setHasCaptions(false);
+    setCaptionsEnabled(false);
     try {
       if (resume && currentUser) {
         const saved = await api.getPlaybackProgress(movie.id, movie.type === 'tv' ? activeSeasonNumber : undefined, movie.type === 'tv' ? activeEpisodeNumber : undefined).catch(() => null);
@@ -230,7 +387,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       if (requestId !== playbackRequestRef.current) return;
       const code = error instanceof Error && 'code' in error ? error.code : undefined;
       if (code === 'SUBSCRIPTION_REQUIRED' || code === 'AUTH_REQUIRED') {
-        setPlaybackError(code);
+        setPlaybackError(code === 'SUBSCRIPTION_REQUIRED' ? 'SUBSCRIPTION_REQUIRED' : 'AUTH_REQUIRED');
         setIsPlaying(false);
         setPlaybackUrl('');
       } else {
@@ -253,9 +410,13 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       const requestId = playbackRequestRef.current;
       api.checkPlaybackAccess().catch(error => {
         if (requestId !== playbackRequestRef.current) return;
-        playbackRequestRef.current += 1;
         const code = error instanceof Error && 'code' in error ? error.code : undefined;
-        setPlaybackError(code === 'SUBSCRIPTION_REQUIRED' ? 'SUBSCRIPTION_REQUIRED' : 'AUTH_REQUIRED');
+        if (code !== 'SUBSCRIPTION_REQUIRED' && code !== 'AUTH_REQUIRED') {
+          showToast(error instanceof Error ? error.message : 'Could not verify playback access.');
+          return;
+        }
+        playbackRequestRef.current += 1;
+        setPlaybackError(code);
         setPlaybackUrl('');
         setIsPlaying(false);
       });
@@ -276,7 +437,6 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     if (!isPlaying || !playbackUrl || !['hls', 'dash'].includes(playbackSourceType)) return;
     let cancelled = false;
     let player: any;
-    let overlay: any;
 
     void import('shaka-player/dist/shaka-player.ui').then(async shakaModule => {
       const shaka: any = (shakaModule as any).default || shakaModule;
@@ -291,7 +451,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
       player = new shaka.Player(video);
       shakaPlayerRef.current = player;
-      overlay = new shaka.ui.Overlay(player, container, video);
+      player.addEventListener('trackschanged', () => {
+        setHasCaptions(player.getTextTracks().length > 0);
+      });
 
       const drmConfig: any = {
         clearKeys: {}
@@ -334,6 +496,18 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
       try {
         await player.load(playbackUrl);
+        if (cancelled) return;
+        const tracks = player.getVariantTracks()
+          .filter((track: { height?: number }) => Number(track.height) > 0)
+          .sort((a: { height: number }, b: { height: number }) => b.height - a.height);
+        const tracksByHeight = new Map<number, { id: number; height: number }>();
+        tracks.forEach((track: { id: number; height: number }) => {
+          if (!tracksByHeight.has(track.height)) tracksByHeight.set(track.height, { id: track.id, height: track.height });
+        });
+        setQualityTracks(Array.from(tracksByHeight.values()));
+        const textTracks = player.getTextTracks();
+        setHasCaptions(textTracks.length > 0);
+        setCaptionsEnabled(textTracks.some((track: { active: boolean }) => track.active));
       } catch (error: any) {
         if (error?.category === shaka.util.Error.Category.NETWORK) {
           video.pause();
@@ -345,13 +519,12 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       }
     }).catch(error => {
       if (!cancelled) {
-        setPlaybackError(error instanceof Error ? error.message : 'The browser could not initialize the streaming player.');
+        setPlaybackError(getPlayerErrorMessage(error));
       }
     });
 
     return () => {
       cancelled = true;
-      if (overlay) void overlay.destroy();
       if (player) void player.destroy();
       shakaPlayerRef.current = null;
     };
@@ -388,7 +561,12 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           </button>
         </div>
       )}
-      <div ref={videoContainerRef} className="relative aspect-video w-full bg-black flex items-center justify-center overflow-hidden">
+      <div
+        ref={videoContainerRef}
+        onPointerMove={revealControls}
+        onPointerDown={revealControls}
+        className={`relative aspect-video w-full bg-black flex items-center justify-center overflow-hidden ${isPlaying && !controlsVisible ? 'cursor-none' : ''}`}
+      >
         {playbackError ? (
           <div className="absolute inset-0">
             <img
@@ -414,16 +592,25 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             ref={videoRef}
             src={['hls', 'dash'].includes(playbackSourceType) ? undefined : playbackUrl}
             className="absolute inset-0 h-full w-full bg-black object-contain"
-            controls={!['hls', 'dash'].includes(playbackSourceType)}
+            controls={false}
             autoPlay
             playsInline
+            onPlay={() => setVideoPaused(false)}
+            onPause={() => setVideoPaused(true)}
+            onVolumeChange={event => setIsMuted(event.currentTarget.muted)}
             onLoadedMetadata={event => {
+              setPlaybackDuration(event.currentTarget.duration || 0);
+              const shakaTracks = shakaPlayerRef.current?.getTextTracks();
+              setHasCaptions(shakaTracks
+                ? shakaTracks.length > 0
+                : event.currentTarget.textTracks.length > 0);
               if (!resumeOnMetadataRef.current || !existingHistory) return;
               event.currentTarget.currentTime = resumePositionRef.current
                 ?? event.currentTarget.duration * existingHistory.progressPercent / 100;
               resumeOnMetadataRef.current = false;
             }}
             onTimeUpdate={event => {
+              setPlaybackTime(event.currentTarget.currentTime);
               const now = Date.now();
               if (now - lastProgressUpdateRef.current < 10000 || !event.currentTarget.duration) return;
               lastProgressUpdateRef.current = now;
@@ -485,6 +672,170 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             <span className="darkrip-watermark-text">DarkRip</span>
           </span>
         )}
+        {isPlaying && !playbackError && ['direct', 'hls', 'dash'].includes(playbackSourceType) && (
+          <div className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-3 pb-3 pt-14 text-white transition-opacity duration-300 sm:px-4 sm:pb-4 ${controlsVisible || videoPaused || isSettingsOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'}`}>
+            {isSettingsOpen && (
+              <div className="absolute bottom-20 right-3 w-52 overflow-hidden rounded-xl border border-white/10 bg-[#252627]/95 shadow-2xl backdrop-blur-md sm:right-4">
+                {settingsView === 'main' ? (
+                  <>
+                    <div className="flex items-center gap-2 border-b border-white/10 px-4 py-3 text-xs font-semibold">
+                      <Settings className="h-4 w-4" />
+                      <span>Settings</span>
+                    </div>
+                    <button
+                      onClick={() => setSettingsView('quality')}
+                      className="flex w-full items-center justify-between px-4 py-3 text-left text-xs hover:bg-white/10"
+                    >
+                      <span>Quality</span>
+                      <span className="text-white/70">{selectedQuality}</span>
+                    </button>
+                    <button
+                      onClick={() => setSettingsView('speed')}
+                      className="flex w-full items-center justify-between border-t border-white/10 px-4 py-3 text-left text-xs hover:bg-white/10"
+                    >
+                      <span>Playback speed</span>
+                      <span className="text-white/70">{playbackRate === 1 ? 'Normal' : `${playbackRate}x`}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => setSettingsView('main')}
+                      className="flex w-full items-center gap-2 border-b border-white/10 px-4 py-3 text-left text-xs font-semibold hover:bg-white/10"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      {settingsView === 'quality' ? 'Quality' : 'Playback speed'}
+                    </button>
+                    {settingsView === 'quality' ? (
+                      <>
+                        <button
+                          onClick={() => handleQualityChange('Auto')}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs hover:bg-white/10"
+                        >
+                          <span className="w-4">{selectedQuality === 'Auto' ? <Check className="h-4 w-4" /> : null}</span>
+                          Auto
+                        </button>
+                        {qualityTracks.map(track => (
+                          <button
+                            key={track.id}
+                            onClick={() => handleQualityChange(`${track.height}p`, track.id)}
+                            className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs hover:bg-white/10"
+                          >
+                            <span className="w-4">{selectedQuality === `${track.height}p` ? <Check className="h-4 w-4" /> : null}</span>
+                            {track.height}p
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => (
+                        <button
+                          key={rate}
+                          onClick={() => handlePlaybackRateChange(rate)}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs hover:bg-white/10"
+                        >
+                          <span className="w-4">{playbackRate === rate ? <Check className="h-4 w-4" /> : null}</span>
+                          {rate === 1 ? 'Normal' : `${rate}x`}
+                        </button>
+                      ))
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+            <input
+              aria-label="Seek"
+              type="range"
+              min={0}
+              max={playbackDuration || 0}
+              step={0.1}
+              value={Math.min(playbackTime, playbackDuration || 0)}
+              onChange={event => {
+                if (videoRef.current) videoRef.current.currentTime = Number(event.currentTarget.value);
+              }}
+              className="mb-3 block h-1 w-full cursor-pointer appearance-none rounded-full bg-white/40 accent-white"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  onClick={() => {
+                    const video = videoRef.current;
+                    if (!video) return;
+                    if (video.paused) void video.play().catch(() => showToast('Could not start playback.'));
+                    else video.pause();
+                  }}
+                  className="rounded-2xl bg-[#202124]/90 p-3 shadow-lg transition-colors hover:bg-[#343538]"
+                  title={videoPaused ? 'Play' : 'Pause'}
+                  aria-label={videoPaused ? 'Play' : 'Pause'}
+                >
+                  {videoPaused ? <Play className="h-5 w-5 fill-current" /> : <Pause className="h-5 w-5 fill-current" />}
+                </button>
+                <div className="flex min-w-0 items-center gap-1 rounded-2xl bg-[#202124]/90 px-2 py-1 shadow-lg sm:gap-2">
+                  <button onClick={() => seekBy(-10)} className="rounded-xl p-2 transition-colors hover:bg-white/10" title="Back 10 seconds" aria-label="Back 10 seconds">
+                    <RotateCcw className="h-5 w-5" />
+                    <span className="sr-only">10</span>
+                  </button>
+                  <button onClick={() => seekBy(10)} className="rounded-xl p-2 transition-colors hover:bg-white/10" title="Forward 10 seconds" aria-label="Forward 10 seconds">
+                    <RotateCw className="h-5 w-5" />
+                    <span className="sr-only">10</span>
+                  </button>
+                  <span className="whitespace-nowrap pl-1 text-[11px] font-medium tabular-nums sm:text-xs">
+                    {formatPlaybackTime(playbackTime)} / {formatPlaybackTime(playbackDuration)}
+                  </span>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5 rounded-2xl bg-[#202124]/90 px-1 py-1 shadow-lg sm:gap-1">
+                <button
+                  onClick={() => {
+                    const video = videoRef.current;
+                    if (video) video.muted = !video.muted;
+                  }}
+                  className="rounded-xl p-2 transition-colors hover:bg-white/10"
+                  title={isMuted ? 'Unmute' : 'Mute'}
+                  aria-label={isMuted ? 'Unmute' : 'Mute'}
+                >
+                  {isMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+                </button>
+                <button
+                  onClick={handleCaptionsToggle}
+                  className={`rounded-xl p-2 transition-colors hover:bg-white/10 ${captionsEnabled ? 'text-white' : 'text-white/60'}`}
+                  title={hasCaptions ? 'Toggle captions' : 'Check for subtitles'}
+                  aria-label="Toggle captions"
+                  aria-pressed={captionsEnabled}
+                >
+                  <Captions className="h-5 w-5" />
+                </button>
+                <button
+                  onClick={() => handlePlaybackRateChange(playbackRate === 2 ? 1 : 2)}
+                  className="rounded-xl px-2 py-2 text-xs font-semibold transition-colors hover:bg-white/10"
+                  title="Playback speed"
+                  aria-label="Playback speed"
+                >
+                  {playbackRate}x
+                </button>
+                <button
+                  onClick={() => {
+                    setIsSettingsOpen(open => !open);
+                    setSettingsView('main');
+                  }}
+                  className={`rounded-xl p-2 transition-colors ${isSettingsOpen ? 'bg-white/20' : 'hover:bg-white/10'}`}
+                  title="Settings"
+                  aria-label="Settings"
+                  aria-expanded={isSettingsOpen}
+                >
+                  <Settings className="h-5 w-5" />
+                </button>
+                <button
+                  onClick={() => void toggleFullscreen()}
+                  className="rounded-xl p-2 transition-colors hover:bg-white/10"
+                  title="Fullscreen (F)"
+                  aria-label="Toggle fullscreen"
+                >
+                  <Maximize className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="bg-[#242832] border-t border-[#1a1c23]">
@@ -514,6 +865,15 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                       setAuthorizedSourceType(undefined);
                       setAuthorizedClearKey(undefined);
                       setIsPlaying(false);
+                      setVideoPaused(true);
+                      setPlaybackTime(0);
+                      setPlaybackDuration(0);
+                      setIsSettingsOpen(false);
+                      setQualityTracks([]);
+                      setSelectedQuality('Auto');
+                      setPlaybackRate(1);
+                      setHasCaptions(false);
+                      setCaptionsEnabled(false);
                       setPlaybackError(null);
                       setIsAuthorizing(false);
                       showToast(`Switched to ${srv.name}`);
@@ -654,17 +1014,21 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             <ShieldAlert className="mx-auto mb-3 h-8 w-8 text-[#db6937]" />
             <h3 id="playback-error-title" className="text-lg font-bold text-white">
               {playbackError === MPD_REQUEST_BLOCKED
-                ? 'You Dirty Old Dog!'
-                : playbackError === 'SUBSCRIPTION_REQUIRED' ? 'Subscription required' : 'Sign in to watch'}
+                ? 'DASH stream unavailable'
+                : playbackError === 'SUBSCRIPTION_REQUIRED'
+                ? 'Subscription required'
+                : playbackError === 'AUTH_REQUIRED' ? 'Sign in to watch' : 'Playback error'}
             </h3>
             <p id="playback-error-description" className="mt-2 text-sm text-[#b2b1ad]">
               {playbackError === MPD_REQUEST_BLOCKED
                 ? 'The DASH stream request failed, so playback was stopped. A browser extension, network filter, or server/network issue may be responsible.'
                 : playbackError === 'SUBSCRIPTION_REQUIRED'
                 ? 'An active subscription is required to watch movies and series. You can still browse the entire catalog.'
-                : 'Sign in and check your subscription options to start playback.'}
+                : playbackError === 'AUTH_REQUIRED'
+                ? 'Sign in and check your subscription options to start playback.'
+                : playbackError}
             </p>
-            {playbackError !== MPD_REQUEST_BLOCKED && (
+            {(playbackError === 'AUTH_REQUIRED' || playbackError === 'SUBSCRIPTION_REQUIRED') && (
               <button
                 onClick={() => {
                   dismissPlaybackError();
