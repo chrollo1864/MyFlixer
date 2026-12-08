@@ -30,18 +30,18 @@ export const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   return (
     <div className="w-full bg-[#242832] rounded-3xl p-4 sm:p-5 border border-[#2e3442] shadow-xl flex flex-col space-y-4">
       {/* Top Header: Season Dropdown + Search Episode */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#1a1c23]">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#1a1c23]">
         <div className="flex items-center gap-2">
           <Tv className="w-5 h-5 text-[#db6937]" />
           <span className="text-sm sm:text-base font-semibold text-white">Episodes List</span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:items-center">
           {/* Season Selector */}
           <select
             value={selectedSeason}
             onChange={(e) => setSelectedSeason(Number(e.target.value))}
-            className="bg-[#1a1c23] border border-[#3e4555] rounded-xl px-3 py-1.5 text-xs text-[#e9ecef] font-medium focus:outline-none focus:border-[#4f83d3] cursor-pointer"
+            className="w-full min-w-0 bg-[#1a1c23] border border-[#3e4555] rounded-xl px-3 py-1.5 text-xs text-[#e9ecef] font-medium focus:outline-none focus:border-[#4f83d3] cursor-pointer sm:w-auto"
           >
             {seasons.map((s) => (
               <option key={s.seasonNumber} value={s.seasonNumber}>
@@ -51,13 +51,13 @@ export const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
           </select>
 
           {/* Quick Filter Episode */}
-          <div className="relative">
+          <div className="relative w-full sm:w-auto">
             <input
               type="text"
               value={searchEp}
               onChange={(e) => setSearchEp(e.target.value)}
               placeholder="Ep # or name..."
-              className="w-28 sm:w-36 bg-[#1a1c23] border border-[#3e4555] rounded-xl pl-7 pr-2 py-1.5 text-xs text-[#e9ecef] placeholder-neutral-500 focus:outline-none focus:border-[#4f83d3]"
+              className="w-full sm:w-36 bg-[#1a1c23] border border-[#3e4555] rounded-xl pl-7 pr-2 py-1.5 text-xs text-[#e9ecef] placeholder-neutral-500 focus:outline-none focus:border-[#4f83d3]"
             />
             <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2 top-2" />
           </div>
