@@ -146,6 +146,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const lastProgressUpdateRef = useRef(0);
   const resumeOnMetadataRef = useRef(false);
   const resumePositionRef = useRef<number | null>(null);
+  const shakaLoadCompleteRef = useRef(false);
 
   const revealControls = useCallback(() => {
     setControlsVisible(true);
@@ -335,12 +336,33 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setAuthorizedClearKey(undefined);
     setPlaybackError(null);
     setIsAuthorizing(false);
+    resumeOnMetadataRef.current = false;
+    resumePositionRef.current = null;
+    shakaLoadCompleteRef.current = false;
   }, [movie.id, activeSeasonNumber, activeEpisodeNumber, themeOptions.player.defaultServerId]);
 
   const isFav = isFavorite(movie.id);
   const existingHistory = watchHistory.find(h => h.movieId === movie.id
     && h.season === (movie.type === 'tv' ? activeSeasonNumber : undefined)
     && h.episode === (movie.type === 'tv' ? activeEpisodeNumber : undefined));
+  const canResumePlayback = themeOptions.player.enableResumePlayback !== false
+    && Boolean(existingHistory && existingHistory.progressPercent > 5);
+  const applyResumePosition = (video: HTMLVideoElement) => {
+    if (!resumeOnMetadataRef.current || !(video.duration > 0)) return false;
+    const savedPosition = resumePositionRef.current;
+    const fallbackPosition = existingHistory
+      ? video.duration * existingHistory.progressPercent / 100
+      : 0;
+    const position = savedPosition !== null && Number.isFinite(savedPosition)
+      ? savedPosition
+      : fallbackPosition;
+    const resumePosition = Math.max(0, Math.min(video.duration, position));
+    resumePositionRef.current = resumePosition;
+    video.currentTime = resumePosition;
+    resumeOnMetadataRef.current = false;
+    void video.play().catch(() => showToast('Could not start playback.'));
+    return true;
+  };
   const selectedServerConfig = hasTitleSources
     ? undefined
     : themeOptions.streamingServers.find(server => server.id === selectedServer.id);
@@ -380,7 +402,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         ? { id: authorizedUrl.clearKeyId, key: authorizedUrl.clearKey }
         : undefined);
       setIsPlaying(true);
-      resumeOnMetadataRef.current = resume && Boolean(existingHistory);
+      resumeOnMetadataRef.current = resume;
       if (!resume) updateWatchProgress(movie.id, 0, activeSeasonNumber, activeEpisodeNumber);
       if (resume) showToast(`Resumed from ${existingHistory?.progressPercent}%`);
     } catch (error) {
@@ -437,6 +459,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     if (!isPlaying || !playbackUrl || !['hls', 'dash'].includes(playbackSourceType)) return;
     let cancelled = false;
     let player: any;
+    shakaLoadCompleteRef.current = false;
 
     void import('shaka-player/dist/shaka-player.ui').then(async shakaModule => {
       const shaka: any = (shakaModule as any).default || shakaModule;
@@ -495,8 +518,18 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       });
 
       try {
-        await player.load(playbackUrl);
+        const resumePosition = resumeOnMetadataRef.current && resumePositionRef.current !== null
+          ? resumePositionRef.current
+          : undefined;
+        await player.load(playbackUrl, resumePosition);
         if (cancelled) return;
+        shakaLoadCompleteRef.current = true;
+        if (!applyResumePosition(video) && resumeOnMetadataRef.current && resumePosition !== undefined) {
+          video.currentTime = resumePosition;
+          resumePositionRef.current = resumePosition;
+          resumeOnMetadataRef.current = false;
+          void video.play().catch(() => showToast('Could not start playback.'));
+        }
         const tracks = player.getVariantTracks()
           .filter((track: { height?: number }) => Number(track.height) > 0)
           .sort((a: { height: number }, b: { height: number }) => b.height - a.height);
@@ -525,6 +558,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
     return () => {
       cancelled = true;
+      shakaLoadCompleteRef.current = false;
       if (player) void player.destroy();
       shakaPlayerRef.current = null;
     };
@@ -547,20 +581,6 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       cinemaMode ? 'z-[102] ring-4 ring-[#4f83d3]/30' : 'z-10'
       }`}
     >
-      {themeOptions.player.enableResumePlayback !== false && !isPlaying && !playbackError && existingHistory && existingHistory.progressPercent > 5 && (
-        <div className="bg-[#1a1c23] border-b border-[#2e3442] px-4 py-2 flex items-center justify-between text-xs text-[#b2b1ad]">
-          <div className="flex items-center gap-2">
-            <RotateCcw className="w-3.5 h-3.5 text-[#4f83d3]" />
-            <span>You previously watched up to <strong>{existingHistory.progressPercent}%</strong></span>
-          </div>
-          <button
-            onClick={() => handleStartPlay(true)}
-            className="bg-[#4f83d3] hover:bg-[#db6937] text-white px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer"
-          >
-            Resume Playback
-          </button>
-        </div>
-      )}
       <div
         ref={videoContainerRef}
         onPointerMove={revealControls}
@@ -579,7 +599,15 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         ) : isPlaying && !['direct', 'hls', 'dash'].includes(playbackSourceType) ? (
           <iframe
             key={`${selectedServer.id}-${iframeSandboxEnabled ? 'sandboxed' : 'standard'}`}
-            src={`${playbackUrl}${playbackUrl.includes('?') ? '&' : '?'}autoplay=1&rel=0`}
+            src={(() => {
+              const url = new URL(playbackUrl, window.location.href);
+              url.searchParams.set('autoplay', '1');
+              url.searchParams.set('rel', '0');
+              if (resumeOnMetadataRef.current && resumePositionRef.current !== null) {
+                url.searchParams.set('start', String(Math.floor(resumePositionRef.current)));
+              }
+              return url.toString();
+            })()}
             title={movie.title}
             className="absolute inset-0 h-full w-full border-0"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
@@ -593,10 +621,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             src={['hls', 'dash'].includes(playbackSourceType) ? undefined : playbackUrl}
             className="absolute inset-0 h-full w-full bg-black object-contain"
             controls={false}
-            autoPlay
+            autoPlay={!resumeOnMetadataRef.current}
             playsInline
             onPlay={() => setVideoPaused(false)}
-            onPause={() => setVideoPaused(true)}
             onVolumeChange={event => setIsMuted(event.currentTarget.muted)}
             onLoadedMetadata={event => {
               setPlaybackDuration(event.currentTarget.duration || 0);
@@ -604,10 +631,17 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
               setHasCaptions(shakaTracks
                 ? shakaTracks.length > 0
                 : event.currentTarget.textTracks.length > 0);
-              if (!resumeOnMetadataRef.current || !existingHistory) return;
-              event.currentTarget.currentTime = resumePositionRef.current
-                ?? event.currentTarget.duration * existingHistory.progressPercent / 100;
-              resumeOnMetadataRef.current = false;
+              if (!['hls', 'dash'].includes(playbackSourceType)) applyResumePosition(event.currentTarget);
+            }}
+            onDurationChange={event => {
+              if (!['hls', 'dash'].includes(playbackSourceType) || shakaLoadCompleteRef.current) {
+                applyResumePosition(event.currentTarget);
+              }
+            }}
+            onCanPlay={event => {
+              if (!['hls', 'dash'].includes(playbackSourceType) || shakaLoadCompleteRef.current) {
+                applyResumePosition(event.currentTarget);
+              }
             }}
             onTimeUpdate={event => {
               setPlaybackTime(event.currentTarget.currentTime);
@@ -615,6 +649,13 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
               if (now - lastProgressUpdateRef.current < 10000 || !event.currentTarget.duration) return;
               lastProgressUpdateRef.current = now;
               const { currentTime, duration } = event.currentTarget;
+              updateWatchProgress(movie.id, Math.min(99, Math.floor(currentTime / duration * 100)), activeSeasonNumber, activeEpisodeNumber);
+              if (currentUser) void api.savePlaybackProgress(movie.id, currentTime, duration, movie.type === 'tv' ? activeSeasonNumber : undefined, movie.type === 'tv' ? activeEpisodeNumber : undefined).catch(() => undefined);
+            }}
+            onPause={event => {
+              setVideoPaused(true);
+              const { currentTime, duration } = event.currentTarget;
+              if (currentTime <= 0 || !Number.isFinite(duration) || duration <= 0) return;
               updateWatchProgress(movie.id, Math.min(99, Math.floor(currentTime / duration * 100)), activeSeasonNumber, activeEpisodeNumber);
               if (currentUser) void api.savePlaybackProgress(movie.id, currentTime, duration, movie.type === 'tv' ? activeSeasonNumber : undefined, movie.type === 'tv' ? activeEpisodeNumber : undefined).catch(() => undefined);
             }}
@@ -634,20 +675,28 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
             <div className="relative z-10 flex flex-col items-center gap-4 px-4 text-center">
               <button
-                onClick={() => void handleStartPlay()}
+                onClick={() => void handleStartPlay(canResumePlayback)}
                 disabled={isAuthorizing}
                 aria-busy={isAuthorizing}
-                className="group/play relative flex h-[76px] w-[76px] items-center justify-center rounded-full border border-white/55 bg-white/15 text-white shadow-[0_12px_40px_rgba(0,0,0,0.45),0_0_32px_rgba(219,105,55,0.22)] backdrop-blur-xl transition duration-300 before:absolute before:inset-[5px] before:rounded-full before:border before:border-white/20 before:content-[''] hover:scale-105 hover:border-white/80 hover:bg-[#db6937]/90 hover:shadow-[0_16px_48px_rgba(0,0,0,0.5),0_0_42px_rgba(219,105,55,0.38)] active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#db6937]/50 focus-visible:ring-offset-4 focus-visible:ring-offset-black/30 sm:h-[88px] sm:w-[88px] disabled:cursor-wait disabled:opacity-85"
-                aria-label="Play Stream"
+                className={canResumePlayback
+                  ? 'group/play inline-flex min-h-14 items-center justify-center gap-2.5 rounded-full border border-white/55 bg-white/15 px-7 text-sm font-bold text-white shadow-[0_12px_40px_rgba(0,0,0,0.45),0_0_32px_rgba(219,105,55,0.22)] backdrop-blur-xl transition duration-300 hover:scale-105 hover:border-white/80 hover:bg-[#db6937]/90 hover:shadow-[0_16px_48px_rgba(0,0,0,0.5),0_0_42px_rgba(219,105,55,0.38)] active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#db6937]/50 focus-visible:ring-offset-4 focus-visible:ring-offset-black/30 disabled:cursor-wait disabled:opacity-85'
+                  : 'group/play relative flex h-[76px] w-[76px] items-center justify-center rounded-full border border-white/55 bg-white/15 text-white shadow-[0_12px_40px_rgba(0,0,0,0.45),0_0_32px_rgba(219,105,55,0.22)] backdrop-blur-xl transition duration-300 before:absolute before:inset-[5px] before:rounded-full before:border before:border-white/20 before:content-[\'\'] hover:scale-105 hover:border-white/80 hover:bg-[#db6937]/90 hover:shadow-[0_16px_48px_rgba(0,0,0,0.5),0_0_42px_rgba(219,105,55,0.38)] active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#db6937]/50 focus-visible:ring-offset-4 focus-visible:ring-offset-black/30 sm:h-[88px] sm:w-[88px] disabled:cursor-wait disabled:opacity-85'}
+                aria-label={canResumePlayback ? 'Resume playback' : 'Play Stream'}
               >
                 {isAuthorizing
                   ? <LoaderCircle className="relative z-10 h-8 w-8 animate-spin" aria-hidden="true" />
-                  : <Play className="relative z-10 ml-1 h-8 w-8 fill-current transition-transform duration-300 group-hover/play:scale-110 sm:h-9 sm:w-9" aria-hidden="true" />}
+                  : canResumePlayback
+                    ? <><RotateCcw className="h-5 w-5" aria-hidden="true" /><span>Resume</span></>
+                    : <Play className="relative z-10 ml-1 h-8 w-8 fill-current transition-transform duration-300 group-hover/play:scale-110 sm:h-9 sm:w-9" aria-hidden="true" />}
               </button>
 
               <div className="flex flex-col items-center gap-2">
                 <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/40 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md sm:text-sm">
-                  <span>{isAuthorizing ? 'Preparing your stream…' : 'Play now'}</span>
+                  <span>{isAuthorizing
+                    ? 'Preparing your stream…'
+                    : canResumePlayback
+                      ? `Resume from ${existingHistory?.progressPercent}%`
+                      : 'Play now'}</span>
                   {!isAuthorizing && (
                     <>
                       <span className="h-1 w-1 rounded-full bg-[#db6937]" />
@@ -655,6 +704,15 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                     </>
                   )}
                 </div>
+                {canResumePlayback && !isAuthorizing && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStartPlay(false)}
+                    className="rounded-full px-3 py-1.5 text-xs font-medium text-white/75 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                  >
+                    Start from beginning
+                  </button>
+                )}
                 {activeEpisodeTitle && (
                   <p className="max-w-[min(90vw,36rem)] truncate text-xs font-medium text-white/85 drop-shadow-md sm:text-sm">
                     {activeEpisodeTitle}
