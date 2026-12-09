@@ -150,6 +150,11 @@
   animation: darkrip-caret-blink 0.8s step-end infinite;
 }
 
+.darkrip-watermark-paused .darkrip-watermark-text,
+.darkrip-watermark-paused .darkrip-watermark-text::after {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .darkrip-watermark-text {
     animation: none;

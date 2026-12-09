@@ -347,6 +347,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     && h.episode === (movie.type === 'tv' ? activeEpisodeNumber : undefined));
   const canResumePlayback = themeOptions.player.enableResumePlayback !== false
     && Boolean(existingHistory && existingHistory.progressPercent > 5);
+  const isWatermarkPaused = videoRef.current?.paused ?? videoPaused;
   const applyResumePosition = (video: HTMLVideoElement) => {
     if (!resumeOnMetadataRef.current || !(video.duration > 0)) return false;
     const savedPosition = resumePositionRef.current;
@@ -725,9 +726,14 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         {isPlaying && !playbackError && (
           <span
             aria-hidden="true"
-            className="darkrip-watermark pointer-events-none absolute left-4 top-4 z-20 text-sm font-semibold tracking-wide text-white/45 sm:left-5 sm:top-5 sm:text-base"
+            className={`darkrip-watermark pointer-events-none absolute left-4 top-4 z-20 text-sm font-semibold tracking-wide text-white/45 sm:left-5 sm:top-5 sm:text-base ${isWatermarkPaused ? 'darkrip-watermark-paused' : ''}`}
           >
-            <span className="darkrip-watermark-text">DarkRip</span>
+            <span
+              className="darkrip-watermark-text"
+              style={{ animationPlayState: isWatermarkPaused ? 'paused' : 'running' }}
+            >
+              DarkRip
+            </span>
           </span>
         )}
         {isPlaying && !playbackError && ['direct', 'hls', 'dash'].includes(playbackSourceType) && (
