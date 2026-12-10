@@ -232,7 +232,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     source.isActive !== false && Boolean(source.id);
   const episodeTitleSources = episodeSources.filter(isUsableSource);
   const movieTitleSources = movie.videoSources.filter(isUsableSource);
-  const titleSources = episodeTitleSources.length ? episodeTitleSources : movieTitleSources;
+  const titleSources = [...episodeTitleSources, ...movieTitleSources];
   const configuredSources: StreamingServer[] = themeOptions.streamingServers
     .filter(server => server.enabled)
     .sort((a, b) => a.priority - b.priority)
@@ -243,13 +243,30 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       speed: '—',
       embedUrl: ''
     }));
-  const hasTitleSources = titleSources.length > 0;
-  const availableServers = hasTitleSources ? titleSources : configuredSources;
-  const preferredServer = hasTitleSources
-    ? titleSources.find(server => server.isDefault) || titleSources[0]
-    : configuredSources.find(server => server.isDefault)
-      || configuredSources.find(server => server.id === themeOptions.player.defaultServerId)
-      || configuredSources[0];
+  const uploadedMpdSources = titleSources
+    .filter(source => source.sourceType === 'dash' || /\.mpd(?:$|[?#])/i.test(source.embedUrl))
+    .filter((source, index, sources) =>
+      sources.findIndex(candidate => candidate.id === source.id) === index
+    );
+  const customConfiguredSources = configuredSources.filter(server =>
+    themeOptions.streamingServers.some(config =>
+      config.id === server.id && config.serverType === 'custom'
+    )
+  );
+  const defaultConfiguredSource = configuredSources.find(server => server.isDefault)
+    || configuredSources.find(server => server.id === themeOptions.player.defaultServerId)
+    || configuredSources[0];
+  const availableServers = uploadedMpdSources.length
+    ? uploadedMpdSources
+    : customConfiguredSources.length
+      ? customConfiguredSources
+      : configuredSources;
+  const preferredServer = uploadedMpdSources.find(server => server.isDefault)
+    || uploadedMpdSources[0]
+    || customConfiguredSources.find(server => server.isDefault)
+    || customConfiguredSources.find(server => server.id === themeOptions.player.defaultServerId)
+    || customConfiguredSources[0]
+    || defaultConfiguredSource;
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [selectedServerId, setSelectedServerId] = useState(preferredServer?.id || 'default');
@@ -598,9 +615,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     void video.play().catch(() => showToast('Could not start playback.'));
     return true;
   };
-  const selectedServerConfig = hasTitleSources
-    ? undefined
-    : themeOptions.streamingServers.find(server => server.id === selectedServer.id);
+  const selectedServerConfig = themeOptions.streamingServers.find(server => server.id === selectedServer.id);
   const iframeSandboxEnabled = selectedServerConfig?.iframeSandboxEnabled === true;
   const playbackSourceType = authorizedSourceType || selectedServer.sourceType || 'embed';
   const supportsVideoKeyboardShortcuts = ['direct', 'hls', 'dash'].includes(playbackSourceType);

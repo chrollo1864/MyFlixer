@@ -388,7 +388,10 @@ function publicMovie(movie: MovieItem): MovieItem {
     videoSources: Array.isArray(movie.videoSources)
       ? movie.videoSources.map(source => {
         const { embedUrl: _embedUrl, clearKey: _clearKey, ...metadata } = source;
-        return { ...metadata, embedUrl: '' };
+        const sourceType = source.sourceType === 'embed' && /\.mpd(?:$|[?#])/i.test(source.embedUrl.trim())
+          ? 'dash'
+          : source.sourceType;
+        return { ...metadata, sourceType, embedUrl: '' };
       })
       : [],
     seasons: Array.isArray(movie.seasons) ? movie.seasons.map(season => ({
@@ -402,7 +405,10 @@ function publicMovie(movie: MovieItem): MovieItem {
           ...(Array.isArray(videoSources) ? {
             videoSources: videoSources.map(source => {
               const { embedUrl: _sourceUrl, clearKey: _clearKey, ...sourceMetadata } = source;
-              return { ...sourceMetadata, embedUrl: '' };
+              const sourceType = source.sourceType === 'embed' && /\.mpd(?:$|[?#])/i.test(source.embedUrl.trim())
+                ? 'dash'
+                : source.sourceType;
+              return { ...sourceMetadata, sourceType, embedUrl: '' };
             })
           } : {})
         };
@@ -958,37 +964,37 @@ app.post('/api/playback/authorize', async (req: Request, res: Response) => {
 
   const episodeSources = ((selectedEpisode as any)?.videoSources || [])
     .filter((item: any) => item?.id && item.isActive !== false);
-  const episodeSource = episodeSources.find((item: any) => item.id === serverId)
-    // Episode source IDs can differ (or be stale) when switching episodes.
-    // Use that episode's configured default instead of falling through to an
-    // unrelated title source or an empty configured server.
-    || episodeSources.find((item: any) => item.isDefault)
-    || episodeSources[0];
-  const titleSource = episodeSource || movie.videoSources.find((item: any) =>
+  const episodeSource = episodeSources.find((item: any) => item.id === serverId);
+  const movieSource = movie.videoSources.find((item: any) =>
     item.id === serverId && item.isActive !== false
   );
+  const configuredServer = CURRENT_THEME_OPTIONS.streamingServers.find(server => server.id === serverId);
+  let titleSource = episodeSource || movieSource;
+  if (!titleSource && !configuredServer) {
+    // Episode source IDs can differ (or be stale) when switching episodes.
+    // Use that episode's configured default instead of an unrelated title source.
+    titleSource = episodeSources.find((item: any) => item.isDefault) || episodeSources[0];
+  }
+  if (!titleSource?.embedUrl?.trim() && configuredServer) titleSource = undefined;
   let embedUrl = titleSource?.embedUrl || '';
   let sourceType: NonNullable<MovieItem['videoSources'][number]['sourceType']> = titleSource?.sourceType || 'embed';
   // Older admin forms did not identify .mpd URLs, so existing DASH sources
   // may have been stored as embeds. Recover the manifest type at authorization.
   if (sourceType === 'embed' && /\.mpd(?:$|[?#])/i.test(embedUrl.trim())) sourceType = 'dash';
 
-  if (!titleSource) {
-    const configuredServer = CURRENT_THEME_OPTIONS.streamingServers.find(server => server.id === serverId);
-    if (configuredServer) {
-      if (!configuredServer.enabled) return res.status(404).json({ error: 'The selected playback source is disabled.' });
-      const template = movie.type === 'tv'
-        ? configuredServer.tvEmbedTemplate || configuredServer.embedTemplate
-        : configuredServer.embedTemplate;
-      embedUrl = buildEmbedUrl(
-        template,
-        movie.type,
-        movie.tmdbId?.trim() || movie.id.replace(/^tmdb-/i, '').trim() || movie.id,
-        movie.type === 'tv' ? seasonNumber : undefined,
-        movie.type === 'tv' ? episodeNumber : undefined
-      );
-      sourceType = 'embed';
-    }
+  if (!titleSource && configuredServer) {
+    if (!configuredServer.enabled) return res.status(404).json({ error: 'The selected playback source is disabled.' });
+    const template = movie.type === 'tv'
+      ? configuredServer.tvEmbedTemplate || configuredServer.embedTemplate
+      : configuredServer.embedTemplate;
+    embedUrl = buildEmbedUrl(
+      template,
+      movie.type,
+      movie.tmdbId?.trim() || movie.id.replace(/^tmdb-/i, '').trim() || movie.id,
+      movie.type === 'tv' ? seasonNumber : undefined,
+      movie.type === 'tv' ? episodeNumber : undefined
+    );
+    sourceType = 'embed';
   }
 
   if (!embedUrl.trim()) {
