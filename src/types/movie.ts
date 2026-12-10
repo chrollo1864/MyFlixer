@@ -29,6 +29,7 @@ export interface StreamingServer {
   speed: string;
   embedUrl: string;
   sourceType?: 'direct' | 'hls' | 'dash' | 'embed' | 'hosted';
+  hasUrl?: boolean;
   isDefault?: boolean;
   isActive?: boolean;
   clearKeyId?: string;

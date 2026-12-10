@@ -229,7 +229,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     ? movie.seasons?.find(season => season.seasonNumber === activeSeasonNumber)?.episodes.find(episode => episode.episodeNumber === activeEpisodeNumber)?.videoSources || []
     : [];
   const isUsableSource = (source: StreamingServer) =>
-    source.isActive !== false && Boolean(source.id);
+    source.isActive !== false && source.hasUrl !== false && Boolean(source.id);
   const episodeTitleSources = episodeSources.filter(isUsableSource);
   const movieTitleSources = movie.videoSources.filter(isUsableSource);
   const titleSources = [...episodeTitleSources, ...movieTitleSources];

@@ -391,7 +391,7 @@ function publicMovie(movie: MovieItem): MovieItem {
         const sourceType = source.sourceType === 'embed' && /\.mpd(?:$|[?#])/i.test(source.embedUrl.trim())
           ? 'dash'
           : source.sourceType;
-        return { ...metadata, sourceType, embedUrl: '' };
+        return { ...metadata, sourceType, hasUrl: Boolean(source.embedUrl?.trim()), embedUrl: '' };
       })
       : [],
     seasons: Array.isArray(movie.seasons) ? movie.seasons.map(season => ({
@@ -408,7 +408,12 @@ function publicMovie(movie: MovieItem): MovieItem {
               const sourceType = source.sourceType === 'embed' && /\.mpd(?:$|[?#])/i.test(source.embedUrl.trim())
                 ? 'dash'
                 : source.sourceType;
-              return { ...sourceMetadata, sourceType, embedUrl: '' };
+              return {
+                ...sourceMetadata,
+                sourceType,
+                hasUrl: Boolean(source.embedUrl?.trim()),
+                embedUrl: ''
+              };
             })
           } : {})
         };
@@ -968,14 +973,23 @@ app.post('/api/playback/authorize', async (req: Request, res: Response) => {
   const movieSource = movie.videoSources.find((item: any) =>
     item.id === serverId && item.isActive !== false
   );
-  const configuredServer = CURRENT_THEME_OPTIONS.streamingServers.find(server => server.id === serverId);
+  let configuredServer = CURRENT_THEME_OPTIONS.streamingServers.find(server => server.id === serverId);
   let titleSource = episodeSource || movieSource;
   if (!titleSource && !configuredServer) {
     // Episode source IDs can differ (or be stale) when switching episodes.
     // Use that episode's configured default instead of an unrelated title source.
-    titleSource = episodeSources.find((item: any) => item.isDefault) || episodeSources[0];
+    titleSource = episodeSources.find((item: any) => item.isDefault && item.embedUrl?.trim())
+      || episodeSources.find((item: any) => item.embedUrl?.trim());
   }
-  if (!titleSource?.embedUrl?.trim() && configuredServer) titleSource = undefined;
+  if (!titleSource?.embedUrl?.trim()) titleSource = undefined;
+  if (!titleSource && !configuredServer) {
+    const defaultServerId = CURRENT_THEME_OPTIONS.player.defaultServerId;
+    configuredServer = CURRENT_THEME_OPTIONS.streamingServers.find(server =>
+      server.id === defaultServerId && server.enabled
+    ) || CURRENT_THEME_OPTIONS.streamingServers.find(server =>
+      server.isDefault && server.enabled
+    ) || CURRENT_THEME_OPTIONS.streamingServers.find(server => server.enabled);
+  }
   let embedUrl = titleSource?.embedUrl || '';
   let sourceType: NonNullable<MovieItem['videoSources'][number]['sourceType']> = titleSource?.sourceType || 'embed';
   // Older admin forms did not identify .mpd URLs, so existing DASH sources
