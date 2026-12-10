@@ -8,7 +8,8 @@ export const Footer: React.FC = () => {
   const currentYear = new Date().getFullYear();
   const copyrightText = (hf?.copyrightText || '© {year} MyFlixer. All rights reserved.')
     .replace(/\{year\}/gi, String(currentYear))
-    .replace(/(©\s*)\d{4}(?:\s*[–-]\s*\d{4})?/, `$1${currentYear}`);
+    .replace(/(©\s*)\d{4}(?:\s*[–-]\s*\d{4})?/, `$1${currentYear}`)
+    .replace(/MyFlixer/gi, themeOptions.general.siteName || 'MyFlixer');
   const defaultDisclaimer = 'This site does not store any files on our server, we only linked to the media which is hosted on 3rd party services.';
   const disclaimerText = !hf?.disclaimerText
     || hf.disclaimerText === 'Playback sources must be content you own or are authorized to stream.'
@@ -25,9 +26,11 @@ export const Footer: React.FC = () => {
             
             {/* Logo */}
             <div className="flex items-center justify-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#db6937] to-[#4f83d3] flex items-center justify-center shadow">
-                <Film className="w-4 h-4 text-white" />
-              </div>
+              {themeOptions.general.siteLogo
+                ? <img src={themeOptions.general.siteLogo} alt="" className="h-8 max-w-36 w-auto object-contain" />
+                : <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#db6937] to-[#4f83d3] flex items-center justify-center shadow">
+                    <Film className="w-4 h-4 text-white" />
+                  </div>}
               <span className="text-xl font-bold tracking-tight text-white font-['Poppins']">
                 {themeOptions.general.siteName || 'MyFlixer'}
               </span>

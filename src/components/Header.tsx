@@ -106,7 +106,8 @@ export const Header: React.FC = () => {
       currentView === 'home'
         ? 'absolute top-0 inset-x-0 bg-transparent border-b border-transparent'
         : 'sticky top-0 bg-[#292d38] border-b border-[#242832]'
-    }`}>
+    }`}
+    style={currentView === 'home' ? undefined : { backgroundColor: themeOptions.appearance.headerBg }}>
       <div className="max-w-[1800px] mx-auto px-3 sm:px-6 h-16 sm:h-20 flex items-center justify-between gap-2 sm:gap-4">
         
         {/* Left Section: Menu Drawer Toggler & Logo */}
@@ -126,12 +127,25 @@ export const Header: React.FC = () => {
             onClick={(e) => { e.preventDefault(); navigateTo('home'); }}
             className="flex min-w-0 items-center gap-1.5 sm:gap-2 group cursor-pointer"
           >
-            <div className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 rounded-lg sm:rounded-xl bg-gradient-to-tr from-[#db6937] via-[#6366f1] to-[#4f83d3] flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform">
-              <Film className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-lg min-[380px]:text-xl sm:text-2xl font-bold tracking-tight text-white font-['Poppins'] whitespace-nowrap">
-              My<span className="text-gradient-flixer">Flixer</span>
-            </span>
+            {(themeOptions.general.headerDisplayMode === 'logo' || themeOptions.general.headerDisplayMode === 'both') && (
+              themeOptions.general.siteLogo
+                ? <img src={themeOptions.general.siteLogo} alt="" className="h-8 sm:h-9 max-w-28 sm:max-w-36 w-auto shrink-0 object-contain" />
+                : <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 rounded-lg sm:rounded-xl bg-gradient-to-tr from-[#db6937] via-[#6366f1] to-[#4f83d3] flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform">
+                      <Film className="w-5 h-5 text-white" />
+                    </div>
+                    {themeOptions.general.headerDisplayMode === 'logo' && (
+                      <span className="text-lg min-[380px]:text-xl sm:text-2xl font-bold tracking-tight text-white font-['Poppins'] whitespace-nowrap">
+                        {themeOptions.general.siteName || 'MyFlixer'}
+                      </span>
+                    )}
+                  </div>
+            )}
+            {(themeOptions.general.headerDisplayMode === 'name' || themeOptions.general.headerDisplayMode === 'both') && (
+              <span className="text-lg min-[380px]:text-xl sm:text-2xl font-bold tracking-tight text-white font-['Poppins'] whitespace-nowrap">
+                {themeOptions.general.siteName || 'MyFlixer'}
+              </span>
+            )}
           </a>
         </div>
 

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { FilterOptions, Movie, UserAccount } from '../types/movie';
 import { ThemeOptionsConfig } from '../types/admin';
 import { DEFAULT_THEME_OPTIONS } from '../services/adminDefaults';
@@ -79,6 +79,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cinemaMode, setCinemaMode] = useState<boolean>(false);
   const [activeModal, setActiveModal] = useState<'login' | 'report' | 'contact' | 'request' | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   // Theme Options & Admin Configuration State
   const [themeOptions, setThemeOptions] = useState<ThemeOptionsConfig>(DEFAULT_THEME_OPTIONS);
@@ -88,6 +89,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (opts) setThemeOptions(opts);
     });
   }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const appearance = themeOptions.appearance;
+    root.style.setProperty('--primary', appearance.primaryColor);
+    root.style.setProperty('--secondary', appearance.secondaryColor);
+    root.style.setProperty('--accent', appearance.accentColor);
+    root.style.setProperty('--header-bg', appearance.headerBg);
+    root.style.setProperty('--card-bg', appearance.cardBg);
+    root.style.setProperty('--site-radius', appearance.borderRadius);
+    root.dataset.theme = appearance.themeMode;
+    document.documentElement.style.colorScheme = appearance.themeMode;
+
+    const siteName = themeOptions.general.siteName?.trim() || 'MyFlixer';
+    document.title = siteName;
+
+    let favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!favicon) {
+      favicon = document.createElement('link');
+      favicon.rel = 'icon';
+      document.head.appendChild(favicon);
+    }
+    if (themeOptions.general.siteFavicon) {
+      favicon.href = themeOptions.general.siteFavicon;
+    } else {
+      favicon.removeAttribute('href');
+    }
+  }, [themeOptions]);
 
   const updateThemeOptions = async (newOpts: Partial<ThemeOptionsConfig>) => {
     const updated = await api.saveAdminSettings({ ...themeOptions, ...newOpts });
@@ -317,12 +346,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveModal(null);
   };
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setToastMessage(null);
     }, 3200);
-  };
+  }, []);
 
   const establishUserSession = async (user: UserAccount) => {
     setCurrentUser(user);

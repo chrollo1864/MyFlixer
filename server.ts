@@ -19,6 +19,7 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const mediaStorage = path.join(__dirname, 'storage', 'media');
+const brandingStorage = path.join(__dirname, 'storage', 'branding');
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -58,6 +59,7 @@ app.use(helmet({
   }
 }));
 app.use('/media', express.static(mediaStorage, { maxAge: '7d', immutable: true }));
+app.use('/branding', express.static(brandingStorage, { maxAge: '1h', immutable: false }));
 
 app.use('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: 'draft-7', legacyHeaders: false }));
 app.use('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, limit: 5, standardHeaders: 'draft-7', legacyHeaders: false }));
@@ -592,6 +594,350 @@ app.get('/api/movies/:id', async (req: Request, res: Response) => {
   res.json(publicMovie(movie));
 });
 
+type StreamProvider = 'vivamax' | 'iwant';
+
+const STREAM_PROVIDER_HEADERS: Record<StreamProvider, Record<string, string>> = {
+  vivamax: {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:139.0) Gecko/20100101 Firefox/139.0',
+    Origin: 'https://www.vivamax.net',
+    Referer: 'https://www.vivamax.net/',
+    'X-Appname': 'Vivaone/release-R36-31'
+  },
+  iwant: {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:160.0) Gecko/20100101 Firefox/160.0',
+    Origin: 'https://www.iwanttfc.com',
+    Referer: 'https://www.iwanttfc.com/',
+    'X-Useragent': 'Name=iWant; Version=26.11.20-1; Platform=web; OSVersion=160.0 Model=firefox; BuildType=release Environment=production'
+  }
+};
+
+function parseClientBrowserInfo(userAgent: string): { model: string; version: string } {
+  const edge = userAgent.match(/\b(?:Edg|EdgiOS|EdgA)\/([\d.]+)/i);
+  if (edge) return { model: 'edge', version: edge[1] };
+
+  const firefox = userAgent.match(/\b(?:Firefox|FxiOS)\/([\d.]+)/i);
+  if (firefox) return { model: 'firefox', version: firefox[1] };
+
+  const chrome = userAgent.match(/\b(?:Chrome|CriOS)\/([\d.]+)/i);
+  if (chrome) return { model: 'chrome', version: chrome[1] };
+
+  const safariVersion = userAgent.match(/\bVersion\/([\d.]+).*?\bSafari\//i);
+  if (safariVersion) return { model: 'safari', version: safariVersion[1] };
+
+  if (/\bSafari\//i.test(userAgent)) {
+    const osVersion = userAgent.match(/\bOS\s+([\d_]+)/i)?.[1]?.replace(/_/g, '.');
+    return { model: 'safari', version: osVersion || '18.0' };
+  }
+
+  return { model: 'firefox', version: '160.0' };
+}
+
+function buildStreamUpstreamHeaders(
+  provider: StreamProvider,
+  clientUserAgent?: string,
+  rangeHeader?: string
+): Record<string, string> {
+  const sanitizedUa = typeof clientUserAgent === 'string'
+    ? clientUserAgent.replace(/[\r\n]+/g, ' ').trim()
+    : '';
+  const preset = STREAM_PROVIDER_HEADERS[provider];
+  const userAgent = sanitizedUa || preset['User-Agent'];
+  const headers: Record<string, string> = {
+    ...preset,
+    'User-Agent': userAgent
+  };
+
+  if (provider === 'iwant') {
+    const { model, version } = parseClientBrowserInfo(userAgent);
+    headers['X-Useragent'] = `Name=iWant; Version=26.11.20-1; Platform=web; OSVersion=${version} Model=${model}; BuildType=release Environment=production`;
+  }
+
+  if (rangeHeader) {
+    headers.Range = rangeHeader;
+  }
+
+  return headers;
+}
+
+function detectStreamProvider(targetUrl: string, explicitProvider?: unknown): StreamProvider {
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    if (host.includes('iwant')) return 'iwant';
+    if (host.includes('vivamax') || host.includes('vivaone')) return 'vivamax';
+  } catch {
+    // Fall through to explicit/default provider.
+  }
+  if (explicitProvider === 'vivamax' || explicitProvider === 'iwant') {
+    return explicitProvider;
+  }
+  return 'vivamax';
+}
+
+function buildStreamProxyEndpoint(req: Request): string {
+  const forwardedProto = req.get('x-forwarded-proto');
+  const protocol = (typeof forwardedProto === 'string' && forwardedProto.split(',')[0].trim())
+    || req.protocol
+    || 'http';
+  const host = req.get('host');
+  return host ? `${protocol}://${host}/api/stream/proxy` : '/api/stream/proxy';
+}
+
+function wrapProxyUrl(rawUrl: string, baseUrl: string, proxyEndpoint: string, provider: StreamProvider): string {
+  const resolved = new URL(rawUrl, baseUrl).toString();
+  return `${proxyEndpoint}?url=${encodeURIComponent(resolved)}&provider=${encodeURIComponent(provider)}`;
+}
+
+function encodeDashSuffix(suffix: string): string {
+  // Keep DASH template tokens ($Number$, $Time$, $RepresentationID$, etc.) intact
+  // so Shaka Player can substitute them before requesting the proxy URL.
+  return suffix
+    .split(/(\$[^$]*\$)/g)
+    .map((part, index) => (index % 2 === 1 ? part : encodeURIComponent(part)))
+    .join('');
+}
+
+function wrapDashUrl(rawUrl: string, baseUrl: string, proxyEndpoint: string, provider: StreamProvider): string {
+  const resolved = new URL(rawUrl, baseUrl).toString();
+  if (resolved.includes('$')) {
+    const dollarIndex = resolved.indexOf('$');
+    const prefix = resolved.slice(0, dollarIndex);
+    const rest = resolved.slice(dollarIndex);
+    return `${proxyEndpoint}?url=${encodeURIComponent(prefix)}&provider=${encodeURIComponent(provider)}&suffix=${encodeDashSuffix(rest)}`;
+  }
+  return wrapProxyUrl(resolved, baseUrl, proxyEndpoint, provider);
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function escapeXmlContent(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeXmlAttr(value: string): string {
+  return escapeXmlContent(value).replace(/"/g, '&quot;');
+}
+
+function rewriteMpdManifest(
+  mpdText: string,
+  manifestUrl: string,
+  proxyEndpoint: string,
+  provider: StreamProvider
+): string {
+  const scopeStack: Array<{ baseUrl: string; hasBaseUrl: boolean }> = [
+    { baseUrl: manifestUrl, hasBaseUrl: false }
+  ];
+  const tokenRegex = /<(\/?)(?:[a-z0-9_-]+:)?(MPD|Period|AdaptationSet|Representation)\b([^>]*)>|<(?:[a-z0-9_-]+:)?BaseURL\b([^>]*)>(?:\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*|([^<]+))<\/(?:[a-z0-9_-]+:)?BaseURL>|<(?:[a-z0-9_-]+:)?Location\b([^>]*)>(?:\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*|([^<]+))<\/(?:[a-z0-9_-]+:)?Location>|\b(initialization|media|sourceURL)\s*=\s*(["'])([^"']+)\11/gi;
+
+  return mpdText.replace(
+    tokenRegex,
+    (
+      fullMatch,
+      closingSlash: string | undefined,
+      scopeTag: string | undefined,
+      scopeAttrs: string | undefined,
+      baseUrlAttrs: string | undefined,
+      baseUrlCdata: string | undefined,
+      baseUrlText: string | undefined,
+      locationAttrs: string | undefined,
+      locationCdata: string | undefined,
+      locationText: string | undefined,
+      attrName: string | undefined,
+      attrQuote: string | undefined,
+      attrVal: string | undefined
+    ) => {
+      if (scopeTag) {
+        if (closingSlash) {
+          if (scopeStack.length > 1) scopeStack.pop();
+        } else if (!scopeAttrs?.trimEnd().endsWith('/')) {
+          const currentBase = scopeStack[scopeStack.length - 1].baseUrl;
+          scopeStack.push({ baseUrl: currentBase, hasBaseUrl: false });
+        }
+        return fullMatch;
+      }
+
+      const rawBaseUrl = baseUrlCdata ?? baseUrlText;
+      if (rawBaseUrl !== undefined) {
+        const trimmed = decodeXmlEntities(rawBaseUrl).trim();
+        if (!trimmed) return fullMatch;
+        const currentScope = scopeStack[scopeStack.length - 1];
+        try {
+          const resolvedUpstream = new URL(trimmed, currentScope.baseUrl).toString();
+          if (!currentScope.hasBaseUrl) {
+            currentScope.baseUrl = resolvedUpstream;
+            currentScope.hasBaseUrl = true;
+          }
+          const wrapped = wrapDashUrl(resolvedUpstream, resolvedUpstream, proxyEndpoint, provider);
+          return `<BaseURL${baseUrlAttrs || ''}>${escapeXmlContent(wrapped)}</BaseURL>`;
+        } catch {
+          return fullMatch;
+        }
+      }
+
+      const rawLocation = locationCdata ?? locationText;
+      if (rawLocation !== undefined) {
+        const trimmed = decodeXmlEntities(rawLocation).trim();
+        if (!trimmed) return fullMatch;
+        try {
+          const resolvedUpstream = new URL(trimmed, manifestUrl).toString();
+          const wrapped = wrapDashUrl(resolvedUpstream, resolvedUpstream, proxyEndpoint, provider);
+          return `<Location${locationAttrs || ''}>${escapeXmlContent(wrapped)}</Location>`;
+        } catch {
+          return fullMatch;
+        }
+      }
+
+      if (attrName && attrQuote && attrVal !== undefined) {
+        const trimmed = decodeXmlEntities(attrVal).trim();
+        if (!trimmed) return fullMatch;
+        const currentBase = scopeStack[scopeStack.length - 1].baseUrl;
+        try {
+          const wrapped = wrapDashUrl(trimmed, currentBase, proxyEndpoint, provider);
+          return `${attrName}=${attrQuote}${escapeXmlAttr(wrapped)}${attrQuote}`;
+        } catch {
+          return fullMatch;
+        }
+      }
+
+      return fullMatch;
+    }
+  );
+}
+
+app.options('/api/stream/proxy', (_req: Request, res: Response) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', '*');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.sendStatus(204);
+});
+
+app.get('/api/stream/proxy', async (req: Request, res: Response) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+  const suffix = typeof req.query.suffix === 'string' ? req.query.suffix : '';
+  if (!rawUrl.trim()) {
+    return res.status(400).send('Invalid stream URL');
+  }
+  const targetUrl = `${rawUrl}${suffix}`;
+
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(targetUrl);
+    if (!['http:', 'https:'].includes(parsedTarget.protocol)) {
+      return res.status(400).send('Invalid stream URL');
+    }
+  } catch {
+    return res.status(400).send('Invalid stream URL');
+  }
+
+  const provider = detectStreamProvider(parsedTarget.toString(), req.query.provider);
+  const rangeHeader = typeof req.headers.range === 'string' && req.headers.range
+    ? req.headers.range
+    : undefined;
+  const upstreamHeaders = buildStreamUpstreamHeaders(provider, req.get('user-agent'), rangeHeader);
+
+  try {
+    const upstream = await fetch(parsedTarget.toString(), {
+      headers: upstreamHeaders,
+      signal: AbortSignal.timeout(20000)
+    });
+
+    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    const lowerContentType = contentType.toLowerCase();
+    const isLikelyMpd =
+      parsedTarget.pathname.toLowerCase().endsWith('.mpd') ||
+      lowerContentType.includes('dash+xml') ||
+      lowerContentType.includes('xml');
+
+    if (isLikelyMpd && upstream.ok) {
+      const xmlText = await upstream.text();
+      const isMpdDocument =
+        parsedTarget.pathname.toLowerCase().endsWith('.mpd') ||
+        lowerContentType.includes('dash+xml') ||
+        /<(?:[a-z0-9_-]+:)?MPD[\s>]/i.test(xmlText);
+
+      if (isMpdDocument) {
+        const proxyEndpoint = buildStreamProxyEndpoint(req);
+        const manifestUrl = upstream.url || parsedTarget.toString();
+        const responseProvider = detectStreamProvider(manifestUrl, provider);
+        const rewritten = rewriteMpdManifest(
+          xmlText,
+          manifestUrl,
+          proxyEndpoint,
+          responseProvider
+        );
+        res.status(200);
+        res.setHeader('Content-Type', 'application/dash+xml');
+        return res.send(rewritten);
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', contentType);
+      return res.send(xmlText);
+    }
+
+    res.status(upstream.status);
+    res.setHeader('Content-Type', contentType);
+    for (const headerName of ['content-length', 'content-range', 'accept-ranges']) {
+      const val = upstream.headers.get(headerName);
+      if (val) res.setHeader(headerName, val);
+    }
+
+    if (!upstream.body) {
+      return res.end();
+    }
+
+    const reader = upstream.body.getReader();
+    let clientClosed = false;
+    const onClose = () => {
+      clientClosed = true;
+      void reader.cancel().catch(() => undefined);
+    };
+    res.once('close', onClose);
+    try {
+      while (!clientClosed) {
+        const { done, value } = await reader.read();
+        if (done || clientClosed) break;
+        if (value && !res.write(Buffer.from(value))) {
+          await new Promise<void>((resolve) => {
+            const doneWaiting = () => {
+              res.off('drain', doneWaiting);
+              res.off('close', doneWaiting);
+              resolve();
+            };
+            res.once('drain', doneWaiting);
+            res.once('close', doneWaiting);
+          });
+        }
+      }
+    } finally {
+      res.off('close', onClose);
+    }
+    if (!res.writableEnded) res.end();
+    return;
+  } catch (error) {
+    console.error('Stream proxy error:', error);
+    if (res.headersSent) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    return res.status(502).send('Upstream stream proxy request failed');
+  }
+});
+
 app.post('/api/playback/authorize', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const accessError = await checkPlaybackAccess(req);
@@ -659,8 +1005,16 @@ app.post('/api/playback/authorize', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Playback source must use a secure HTTPS URL.' });
   }
 
+  let authorizedUrl = playbackUrl.toString();
+  if (sourceType === 'dash' || /\.mpd(?:$|[?#])/i.test(authorizedUrl)) {
+    sourceType = 'dash';
+    const provider = detectStreamProvider(authorizedUrl);
+    const proxyEndpoint = buildStreamProxyEndpoint(req);
+    authorizedUrl = wrapProxyUrl(authorizedUrl, authorizedUrl, proxyEndpoint, provider);
+  }
+
   return res.json({
-    url: playbackUrl.toString(),
+    url: authorizedUrl,
     sourceType,
     ...(titleSource?.clearKeyId && titleSource?.clearKey
       ? { clearKeyId: titleSource.clearKeyId, clearKey: titleSource.clearKey }
@@ -1380,6 +1734,7 @@ const INITIAL_THEME_OPTIONS = {
     siteDescription: 'Browse the movie and television catalog.',
     siteLogo: '',
     siteFavicon: '',
+    headerDisplayMode: 'both',
     siteUrl: '',
     defaultLanguage: 'English (US)',
     timezone: 'UTC',
@@ -1413,6 +1768,7 @@ const INITIAL_THEME_OPTIONS = {
   player: {
     defaultPlayer: 'Standard Responsive Player',
     defaultServerId: 'custom-default',
+    defaultQuality: 'Auto',
     playerAspectRatio: '16:9',
     autoplay: false,
     enableFullscreen: true,
@@ -1533,6 +1889,13 @@ async function loadPersistentState() {
       ...INITIAL_THEME_OPTIONS,
       ...settingsRows.rows[0].data,
       general: { ...INITIAL_THEME_OPTIONS.general, ...settingsRows.rows[0].data.general },
+      movieTv: { ...INITIAL_THEME_OPTIONS.movieTv, ...settingsRows.rows[0].data.movieTv },
+      player: { ...INITIAL_THEME_OPTIONS.player, ...settingsRows.rows[0].data.player },
+      tmdb: { ...INITIAL_THEME_OPTIONS.tmdb, ...settingsRows.rows[0].data.tmdb },
+      appearance: { ...INITIAL_THEME_OPTIONS.appearance, ...settingsRows.rows[0].data.appearance },
+      headerFooter: { ...INITIAL_THEME_OPTIONS.headerFooter, ...settingsRows.rows[0].data.headerFooter },
+      seo: { ...INITIAL_THEME_OPTIONS.seo, ...settingsRows.rows[0].data.seo },
+      ads: { ...INITIAL_THEME_OPTIONS.ads, ...settingsRows.rows[0].data.ads },
       subscriptionPayments: {
         ...INITIAL_THEME_OPTIONS.subscriptionPayments,
         ...settingsRows.rows[0].data.subscriptionPayments
@@ -1588,8 +1951,69 @@ app.get('/api/admin/settings', (_req: Request, res: Response) => {
   res.json(CURRENT_THEME_OPTIONS);
 });
 
+app.post('/api/admin/branding/upload', async (req: Request, res: Response) => {
+  try {
+    const kind = req.body.kind;
+    const dataUrl = typeof req.body.dataUrl === 'string' ? req.body.dataUrl : '';
+    if (!['logo', 'favicon'].includes(kind)) return res.status(400).json({ error: 'Invalid branding asset type.' });
+
+    const match = /^data:(image\/(?:png|jpeg|svg\+xml|webp|x-icon|vnd\.microsoft\.icon));base64,(.+)$/is.exec(dataUrl);
+    if (!match) return res.status(400).json({ error: 'Unsupported or malformed image data.' });
+
+    const mime = match[1].toLowerCase();
+    const buffer = Buffer.from(match[2], 'base64');
+    if (!buffer.length || buffer.length > 2 * 1024 * 1024) {
+      return res.status(400).json({ error: 'Images must be between 1 byte and 2 MB.' });
+    }
+
+    let detected: string | null = null;
+    if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) detected = 'png';
+    else if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) detected = 'jpg';
+    else if (buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') detected = 'webp';
+    else if (buffer.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00]))) detected = 'ico';
+    else {
+      const text = buffer.subarray(0, Math.min(buffer.length, 4096)).toString('utf8').trimStart();
+      if (/^(?:<\?xml[\s\S]*?\?>)?\s*<svg\b/i.test(text)
+        && !/<(?:script|foreignObject)\b/i.test(text)
+        && !/\bonload\s*=|\bonerror\s*=|javascript:/i.test(text)) detected = 'svg';
+    }
+
+    const allowed = kind === 'logo'
+      ? ['png', 'jpg', 'svg', 'webp']
+      : ['ico', 'png', 'svg'];
+    if (!detected || !allowed.includes(detected) || (detected === 'png' && mime !== 'image/png')) {
+      return res.status(400).json({ error: kind === 'logo'
+        ? 'Logo must be a valid PNG, JPG, SVG, or WebP image.'
+        : 'Favicon must be a valid ICO, PNG, or SVG image.' });
+    }
+
+    await mkdir(brandingStorage, { recursive: true });
+    const extension = detected === 'jpg' ? 'jpg' : detected;
+    const filename = `${kind}-${randomBytes(12).toString('hex')}.${extension}`;
+    await writeFile(path.join(brandingStorage, filename), buffer, { mode: 0o600 });
+    res.json({ success: true, url: `/branding/${filename}` });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/admin/settings', async (req: Request, res: Response) => {
   try {
+    if (req.body.general) {
+      const general = req.body.general;
+      if (general.siteName !== undefined && (typeof general.siteName !== 'string' || general.siteName.length > 100)) {
+        return res.status(400).json({ error: 'Site name must be text no longer than 100 characters.' });
+      }
+      if (general.headerDisplayMode !== undefined && !['logo', 'name', 'both'].includes(general.headerDisplayMode)) {
+        return res.status(400).json({ error: 'Invalid header display mode.' });
+      }
+      for (const field of ['siteLogo', 'siteFavicon']) {
+        const url = general[field];
+        if (url !== undefined && (typeof url !== 'string' || (url && !/^\/branding\/[a-zA-Z0-9.-]+$/i.test(url)))) {
+          return res.status(400).json({ error: 'Branding assets must use securely stored same-site URLs.' });
+        }
+      }
+    }
     if (req.body.general?.subscriptionModeEnabled !== undefined
       && typeof req.body.general.subscriptionModeEnabled !== 'boolean') {
       return res.status(400).json({ error: 'Subscription mode must be enabled or disabled.' });
@@ -1616,6 +2040,13 @@ app.post('/api/admin/settings', async (req: Request, res: Response) => {
       ...CURRENT_THEME_OPTIONS,
       ...req.body,
       general: { ...CURRENT_THEME_OPTIONS.general, ...req.body.general },
+      movieTv: { ...CURRENT_THEME_OPTIONS.movieTv, ...req.body.movieTv },
+      player: { ...CURRENT_THEME_OPTIONS.player, ...req.body.player },
+      tmdb: { ...CURRENT_THEME_OPTIONS.tmdb, ...req.body.tmdb },
+      appearance: { ...CURRENT_THEME_OPTIONS.appearance, ...req.body.appearance },
+      headerFooter: { ...CURRENT_THEME_OPTIONS.headerFooter, ...req.body.headerFooter },
+      seo: { ...CURRENT_THEME_OPTIONS.seo, ...req.body.seo },
+      ads: { ...CURRENT_THEME_OPTIONS.ads, ...req.body.ads },
       subscriptionPayments: {
         ...CURRENT_THEME_OPTIONS.subscriptionPayments,
         ...paymentSettings

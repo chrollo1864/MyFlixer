@@ -5,6 +5,7 @@ export interface GeneralSettings {
   siteDescription: string;
   siteLogo: string;
   siteFavicon: string;
+  headerDisplayMode: 'logo' | 'name' | 'both';
   siteUrl: string;
   defaultLanguage: string;
   timezone: string;
@@ -42,6 +43,7 @@ export interface MovieTvSettings {
 export interface PlayerSettings {
   defaultPlayer: string;
   defaultServerId: string;
+  defaultQuality: 'Auto' | '1080p' | '720p' | '480p';
   playerAspectRatio: string;
   autoplay: boolean;
   enableFullscreen: boolean;

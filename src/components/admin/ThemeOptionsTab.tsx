@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Sliders, 
   Layout, 
@@ -22,24 +22,29 @@ import {
   Globe,
   HelpCircle,
   Eye,
-  AlertTriangle
+  AlertTriangle,
+  Image as ImageIcon,
+  Upload
 } from 'lucide-react';
 import { ThemeOptionsConfig, HomepageSectionItem, StreamingServerConfig } from '../../types/admin';
 import { Movie } from '../../types/movie';
 import { DEFAULT_THEME_OPTIONS } from '../../services/adminDefaults';
+import { api } from '../../services/api';
 
 interface ThemeOptionsTabProps {
   initialOptions: ThemeOptionsConfig;
   movies: Movie[];
   onSave: (options: ThemeOptionsConfig) => Promise<void>;
   initialSubSection?: string;
+  onError?: (message: string) => void;
 }
 
 export const ThemeOptionsTab: React.FC<ThemeOptionsTabProps> = ({
   initialOptions,
   movies,
   onSave,
-  initialSubSection = 'general'
+  initialSubSection = 'general',
+  onError
 }) => {
   const [activeSubSection, setActiveSubSection] = useState<string>(initialSubSection);
   const [options, setOptions] = useState<ThemeOptionsConfig>(initialOptions);
@@ -47,6 +52,16 @@ export const ThemeOptionsTab: React.FC<ThemeOptionsTabProps> = ({
   const [contentSearch, setContentSearch] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty('--primary', options.appearance.primaryColor);
+    root.style.setProperty('--secondary', options.appearance.secondaryColor);
+    root.style.setProperty('--accent', options.appearance.accentColor);
+    root.style.setProperty('--header-bg', options.appearance.headerBg);
+    root.style.setProperty('--card-bg', options.appearance.cardBg);
+    root.style.setProperty('--site-radius', options.appearance.borderRadius);
+  }, [options.appearance]);
 
   // Sub-section sidebar tabs definition
   const subSections = [
@@ -69,9 +84,39 @@ export const ThemeOptionsTab: React.FC<ThemeOptionsTabProps> = ({
       await onSave(options);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2500);
+    } catch (error) {
+      onError?.(error instanceof Error ? error.message : 'Could not save settings.');
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleBrandingUpload = (kind: 'logo' | 'favicon', file: File) => {
+    const allowed = kind === 'logo'
+      ? ['image/png', 'image/jpeg', 'image/svg+xml', 'image/webp']
+      : ['image/x-icon', 'image/vnd.microsoft.icon', 'image/png', 'image/svg+xml'];
+    if (!allowed.includes(file.type) || file.size > 2 * 1024 * 1024) {
+      onError?.(kind === 'logo'
+        ? 'Logo must be PNG, JPG, SVG, or WebP and 2 MB or smaller.'
+        : 'Favicon must be ICO, PNG, or SVG and 2 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const url = await api.uploadBrandingAsset(kind, String(reader.result));
+        setOptions(prev => ({
+          ...prev,
+          general: {
+            ...prev.general,
+            [kind === 'logo' ? 'siteLogo' : 'siteFavicon']: url
+          }
+        }));
+      } catch (error) {
+        onError?.(error instanceof Error ? error.message : 'Could not upload branding asset.');
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleResetSection = () => {
@@ -312,6 +357,97 @@ export const ThemeOptionsTab: React.FC<ThemeOptionsTabProps> = ({
                   <option value="Europe/London">Europe / London (GMT)</option>
                   <option value="Asia/Tokyo">Asia / Tokyo (JST)</option>
                 </select>
+              </div>
+
+              <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                <div className="p-4 rounded-2xl bg-[#1a1c23] border border-[#343b4a] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="font-semibold text-white">Site Logo</label>
+                    {options.general.siteLogo && (
+                      <button
+                        type="button"
+                        onClick={() => setOptions(prev => ({ ...prev, general: { ...prev.general, siteLogo: '' } }))}
+                        className="text-[11px] text-rose-300 hover:text-rose-200"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="w-16 h-16 rounded-xl bg-[#242832] border border-[#3e4555] flex items-center justify-center overflow-hidden">
+                      {options.general.siteLogo
+                        ? <img src={options.general.siteLogo} alt="Logo preview" className="w-full h-full object-contain p-1" />
+                        : <ImageIcon className="w-5 h-5 text-[#858b98]" />}
+                    </div>
+                    <label className="cursor-pointer px-3 py-2 rounded-xl bg-[#292d38] border border-[#3e4555] text-white hover:border-[#4f83d3] flex items-center gap-2">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Logo</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/svg+xml,image/webp"
+                        className="hidden"
+                        onChange={(e) => e.target.files?.[0] && handleBrandingUpload('logo', e.target.files[0])}
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-[#858b98]">PNG, JPG, SVG, or WebP - 2 MB max</p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-[#1a1c23] border border-[#343b4a] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="font-semibold text-white">Favicon</label>
+                    {options.general.siteFavicon && (
+                      <button
+                        type="button"
+                        onClick={() => setOptions(prev => ({ ...prev, general: { ...prev.general, siteFavicon: '' } }))}
+                        className="text-[11px] text-rose-300 hover:text-rose-200"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="w-16 h-16 rounded-xl bg-[#242832] border border-[#3e4555] flex items-center justify-center overflow-hidden">
+                      {options.general.siteFavicon
+                        ? <img src={options.general.siteFavicon} alt="Favicon preview" className="w-10 h-10 object-contain" />
+                        : <ImageIcon className="w-5 h-5 text-[#858b98]" />}
+                    </div>
+                    <label className="cursor-pointer px-3 py-2 rounded-xl bg-[#292d38] border border-[#3e4555] text-white hover:border-[#4f83d3] flex items-center gap-2">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Favicon</span>
+                      <input
+                        type="file"
+                        accept="image/x-icon,image/vnd.microsoft.icon,image/png,image/svg+xml"
+                        className="hidden"
+                        onChange={(e) => e.target.files?.[0] && handleBrandingUpload('favicon', e.target.files[0])}
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-[#858b98]">ICO, PNG, or SVG - 2 MB max</p>
+                </div>
+              </div>
+
+              <div className="md:col-span-2 p-4 rounded-2xl bg-[#1a1c23] border border-[#343b4a] space-y-3">
+                <label className="font-semibold text-white">Header Display Mode</label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {([
+                    ['logo', 'Site Logo Only'],
+                    ['name', 'Site Name Only'],
+                    ['both', 'Both Logo & Name']
+                  ] as const).map(([value, label]) => (
+                    <label key={value} className={`p-3 rounded-xl border cursor-pointer text-center ${options.general.headerDisplayMode === value ? 'border-[#4f83d3] bg-[#4f83d3]/10 text-white' : 'border-[#3e4555] bg-[#242832] text-[#b2b1ad]'}`}>
+                      <input
+                        type="radio"
+                        name="headerDisplayMode"
+                        value={value}
+                        checked={(options.general.headerDisplayMode || 'both') === value}
+                        onChange={(e) => setOptions(prev => ({ ...prev, general: { ...prev.general, headerDisplayMode: e.target.value as 'logo' | 'name' | 'both' } }))}
+                        className="mr-2 accent-[#db6937]"
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -716,6 +852,23 @@ export const ThemeOptionsTab: React.FC<ThemeOptionsTabProps> = ({
                   <option value="16:9">16:9 (Standard Widescreen HD)</option>
                   <option value="21:9">21:9 (Cinematic UltraWide)</option>
                   <option value="4:3">4:3 (Classic Academy)</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-semibold text-white">Default Quality</label>
+                <select
+                  value={options.player.defaultQuality || 'Auto'}
+                  onChange={(e) => setOptions(prev => ({
+                    ...prev,
+                    player: { ...prev.player, defaultQuality: e.target.value as 'Auto' | '1080p' | '720p' | '480p' }
+                  }))}
+                  className="w-full bg-[#1a1c23] border border-[#3e4555] rounded-xl p-2.5 text-white"
+                >
+                  <option value="Auto">Auto (Recommended)</option>
+                  <option value="1080p">1080p HD</option>
+                  <option value="720p">720p</option>
+                  <option value="480p">480p</option>
                 </select>
               </div>
             </div>
@@ -1174,6 +1327,51 @@ export const ThemeOptionsTab: React.FC<ThemeOptionsTabProps> = ({
                   <option value="0.75rem">Subtle Rounded (0.75rem)</option>
                   <option value="0.25rem">Sharp / Classic (0.25rem)</option>
                   <option value="1.75rem">Ultra Rounded (1.75rem)</option>
+                </select>
+              </div>
+
+              {([
+                ['accentColor', 'Accent Color'],
+                ['headerBg', 'Header Background'],
+                ['cardBg', 'Card Background']
+              ] as const).map(([key, label]) => (
+                <div key={key} className="space-y-1.5 p-3 rounded-2xl bg-[#1a1c23] border border-[#343b4a]">
+                  <label className="font-semibold text-white">{label}</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={options.appearance[key]}
+                      onChange={(e) => setOptions(prev => ({
+                        ...prev,
+                        appearance: { ...prev.appearance, [key]: e.target.value }
+                      }))}
+                      className="w-10 h-10 rounded-xl bg-transparent cursor-pointer border-0"
+                    />
+                    <input
+                      type="text"
+                      value={options.appearance[key]}
+                      onChange={(e) => setOptions(prev => ({
+                        ...prev,
+                        appearance: { ...prev.appearance, [key]: e.target.value }
+                      }))}
+                      className="flex-1 bg-[#242832] border border-[#3e4555] rounded-xl px-2.5 py-1.5 text-white font-mono"
+                    />
+                  </div>
+                </div>
+              ))}
+
+              <div className="space-y-1.5 p-3 rounded-2xl bg-[#1a1c23] border border-[#343b4a]">
+                <label className="font-semibold text-white">Theme Mode</label>
+                <select
+                  value={options.appearance.themeMode}
+                  onChange={(e) => setOptions(prev => ({
+                    ...prev,
+                    appearance: { ...prev.appearance, themeMode: e.target.value as 'dark' | 'light' }
+                  }))}
+                  className="w-full bg-[#242832] border border-[#3e4555] rounded-xl p-2.5 text-white"
+                >
+                  <option value="dark">Dark Mode</option>
+                  <option value="light">Light Mode</option>
                 </select>
               </div>
             </div>

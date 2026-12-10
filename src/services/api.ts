@@ -174,7 +174,13 @@ class MovieApiService {
     serverId: string,
     season?: number,
     episode?: number
-  ): Promise<{ url: string; sourceType: Movie['videoSources'][number]['sourceType']; clearKeyId?: string; clearKey?: string }> {
+  ): Promise<{
+    url: string;
+    sourceType: Movie['videoSources'][number]['sourceType'];
+    clearKeyId?: string;
+    clearKey?: string;
+    headers?: Record<string, string>;
+  }> {
     const res = await fetch('/api/playback/authorize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -482,6 +488,17 @@ class MovieApiService {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Could not save site settings.');
     return data.settings;
+  }
+
+  public async uploadBrandingAsset(kind: 'logo' | 'favicon', dataUrl: string): Promise<string> {
+    const res = await fetch('/api/admin/branding/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, dataUrl })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not upload branding asset.');
+    return data.url;
   }
 
   // Admin Media Management Methods

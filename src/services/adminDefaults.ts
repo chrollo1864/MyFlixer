@@ -6,6 +6,7 @@ export const DEFAULT_THEME_OPTIONS: ThemeOptionsConfig = {
     siteDescription: 'Browse the movie and television catalog.',
     siteLogo: '',
     siteFavicon: '',
+    headerDisplayMode: 'both',
     siteUrl: '',
     defaultLanguage: 'English (US)',
     timezone: 'UTC',
@@ -39,6 +40,7 @@ export const DEFAULT_THEME_OPTIONS: ThemeOptionsConfig = {
   player: {
     defaultPlayer: 'Standard Responsive Player',
     defaultServerId: 'custom-default',
+    defaultQuality: 'Auto',
     playerAspectRatio: '16:9',
     autoplay: false,
     enableFullscreen: true,

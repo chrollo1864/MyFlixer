@@ -339,6 +339,7 @@ export const AdminPage: React.FC = () => {
               initialOptions={themeOptions}
               movies={moviesList}
               initialSubSection={themeOptionsSubSection}
+              onError={(message) => showToast(message)}
               onSave={async (opts) => {
                 await updateThemeOptions(opts);
               }}

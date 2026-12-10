@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import 'shaka-player/dist/controls.css';
-import { 
-  Play, 
+import {
+  Play,
   Pause,
-  Lightbulb, 
-  Heart, 
-  Flag, 
-  Share2, 
-  Server, 
-  Check, 
+  Lightbulb,
+  Heart,
+  Flag,
+  Share2,
+  Server,
+  Check,
   Maximize,
   Volume2,
   VolumeX,
@@ -40,6 +40,46 @@ interface MoviePlayerProps {
 }
 
 const MPD_REQUEST_BLOCKED = 'MPD_REQUEST_BLOCKED';
+// Keep empty by default so Shaka Player does not send browser-blocked or
+// preflight-triggering custom headers directly to upstream CDNs.
+const CUSTOM_STREAM_HEADERS: Record<string, string> = {};
+
+function getSafeRequestLabel(uri: unknown): string {
+  if (typeof uri !== 'string') return 'unknown URL';
+  try {
+    const url = new URL(uri);
+    if (url.origin === 'null') return 'non-network request';
+    const extension = url.pathname.match(/\.[a-z0-9]{1,8}$/i)?.[0] || '';
+    return `${url.origin}/…${extension}`;
+  } catch {
+    return 'unknown URL';
+  }
+}
+
+function getNetworkErrorStatus(error: any): number | undefined {
+  if (error?.code === 1001 && Number.isInteger(error.data?.[1])
+    && error.data[1] >= 100 && error.data[1] <= 599) {
+    return error.data[1];
+  }
+  if (Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599) return error.status;
+  return undefined;
+}
+
+function getNetworkErrorUri(error: any): string | undefined {
+  if (error?.code === 1001 && typeof error.data?.[0] === 'string') return error.data[0];
+  if (typeof error?.uri === 'string') return error.uri;
+  if (typeof error?.originalUri === 'string') return error.originalUri;
+  if (Array.isArray(error?.uris) && typeof error.uris[0] === 'string') return error.uris[0];
+  if (Array.isArray(error?.data)) {
+    for (const value of error.data) {
+      if (value && typeof value === 'object') {
+        const uri = getNetworkErrorUri(value);
+        if (uri) return uri;
+      }
+    }
+  }
+  return undefined;
+}
 
 function getPlayerErrorMessage(error: unknown): string {
   if (typeof error === 'string' && error.trim()) return error;
@@ -58,8 +98,8 @@ function getPlayerErrorMessage(error: unknown): string {
   return 'The browser could not initialize the streaming player.';
 }
 
-export const MoviePlayer: React.FC<MoviePlayerProps> = ({ 
-  movie, 
+export const MoviePlayer: React.FC<MoviePlayerProps> = ({
+  movie,
   activeEpisodeTitle,
   activeSeasonNumber,
   activeEpisodeNumber,
@@ -68,12 +108,12 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   hasNextEpisode = false,
   hasPrevEpisode = false
 }) => {
-  const { 
-    cinemaMode, 
-    toggleCinemaMode, 
-    toggleFavorite, 
-    isFavorite, 
-    openModal, 
+  const {
+    cinemaMode,
+    toggleCinemaMode,
+    toggleFavorite,
+    isFavorite,
+    openModal,
     showToast,
     updateWatchProgress,
     watchHistory,
@@ -129,14 +169,18 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsView, setSettingsView] = useState<'main' | 'quality' | 'speed'>('main');
   const [qualityTracks, setQualityTracks] = useState<Array<{ id: number; height: number }>>([]);
-  const [selectedQuality, setSelectedQuality] = useState('Auto');
+  const [selectedQuality, setSelectedQuality] = useState<string>(themeOptions.player.defaultQuality || 'Auto');
   const [playbackRate, setPlaybackRate] = useState(1);
   const [hasCaptions, setHasCaptions] = useState(false);
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
   const [authorizedSourceType, setAuthorizedSourceType] = useState<StreamingServer['sourceType']>();
   const [authorizedClearKey, setAuthorizedClearKey] = useState<{ id: string; key: string }>();
+  const [authorizedHeaders, setAuthorizedHeaders] = useState<Record<string, string> | undefined>();
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [isAuthorizing, setIsAuthorizing] = useState(false);
+  const lastDashFailureRef = useRef<string | null>(null);
+  const dashRequestTypesRef = useRef<Map<string, string>>(new Map());
+  const lastDashRequestRef = useRef<{ type: string; url: string } | null>(null);
   const playbackRequestRef = useRef(0);
   const playerRootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -147,6 +191,8 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const resumeOnMetadataRef = useRef(false);
   const resumePositionRef = useRef<number | null>(null);
   const shakaLoadCompleteRef = useRef(false);
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
 
   const revealControls = useCallback(() => {
     setControlsVisible(true);
@@ -179,10 +225,12 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
   const dismissPlaybackError = useCallback(() => {
     setPlaybackError(null);
+    lastDashFailureRef.current = null;
     setIsPlaying(false);
     setPlaybackUrl('');
     setAuthorizedSourceType(undefined);
     setAuthorizedClearKey(undefined);
+    setAuthorizedHeaders(undefined);
   }, []);
 
   const seekBy = (seconds: number) => {
@@ -258,6 +306,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   };
 
   const toggleFullscreen = useCallback(async () => {
+    if (themeOptions.player.enableFullscreen === false) return;
     const container = videoContainerRef.current;
     if (!container) return;
     try {
@@ -277,7 +326,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     } catch {
       showToast('Fullscreen is unavailable in this browser.');
     }
-  }, [showToast]);
+  }, [showToast, themeOptions.player.enableFullscreen]);
 
   useEffect(() => {
     const handlePlayerKeyDown = (event: KeyboardEvent) => {
@@ -327,19 +376,20 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setIsSettingsOpen(false);
     setSettingsView('main');
     setQualityTracks([]);
-    setSelectedQuality('Auto');
+    setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
     setPlaybackRate(1);
     setHasCaptions(false);
     setCaptionsEnabled(false);
     setPlaybackUrl('');
     setAuthorizedSourceType(undefined);
     setAuthorizedClearKey(undefined);
+    setAuthorizedHeaders(undefined);
     setPlaybackError(null);
     setIsAuthorizing(false);
     resumeOnMetadataRef.current = false;
     resumePositionRef.current = null;
     shakaLoadCompleteRef.current = false;
-  }, [movie.id, activeSeasonNumber, activeEpisodeNumber, themeOptions.player.defaultServerId]);
+  }, [movie.id, activeSeasonNumber, activeEpisodeNumber, themeOptions.player.defaultServerId, themeOptions.player.defaultQuality]);
 
   const isFav = isFavorite(movie.id);
   const existingHistory = watchHistory.find(h => h.movieId === movie.id
@@ -375,13 +425,16 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     const requestId = ++playbackRequestRef.current;
     setIsAuthorizing(true);
     setPlaybackError(null);
+    lastDashFailureRef.current = null;
+    dashRequestTypesRef.current.clear();
+    lastDashRequestRef.current = null;
     setVideoPaused(true);
     setPlaybackTime(0);
     setPlaybackDuration(0);
     setIsSettingsOpen(false);
     setSettingsView('main');
     setQualityTracks([]);
-    setSelectedQuality('Auto');
+    setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
     setPlaybackRate(1);
     setHasCaptions(false);
     setCaptionsEnabled(false);
@@ -402,7 +455,11 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       setAuthorizedClearKey(authorizedUrl.clearKeyId && authorizedUrl.clearKey
         ? { id: authorizedUrl.clearKeyId, key: authorizedUrl.clearKey }
         : undefined);
+      setAuthorizedHeaders(authorizedUrl.headers && typeof authorizedUrl.headers === 'object'
+        ? authorizedUrl.headers
+        : undefined);
       setIsPlaying(true);
+      lastProgressUpdateRef.current = Date.now();
       resumeOnMetadataRef.current = resume;
       if (!resume) updateWatchProgress(movie.id, 0, activeSeasonNumber, activeEpisodeNumber);
       if (resume) showToast(`Resumed from ${existingHistory?.progressPercent}%`);
@@ -413,6 +470,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         setPlaybackError(code === 'SUBSCRIPTION_REQUIRED' ? 'SUBSCRIPTION_REQUIRED' : 'AUTH_REQUIRED');
         setIsPlaying(false);
         setPlaybackUrl('');
+        setAuthorizedHeaders(undefined);
       } else {
         showToast(error instanceof Error ? error.message : 'Playback authorization failed.');
       }
@@ -445,7 +503,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       });
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [isPlaying, movie.id]);
+  }, [isPlaying, movie.id, showToast]);
 
   useEffect(() => {
     if (!playbackError) return;
@@ -475,6 +533,49 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
       player = new shaka.Player(video);
       shakaPlayerRef.current = player;
+      const requestTypes = shaka.net.NetworkingEngine.RequestType;
+      const requestTypeLabel = (type: number) => Object.keys(requestTypes)
+        .find(key => requestTypes[key] === type) || `request-${type}`;
+      const networkingEngine = player.getNetworkingEngine();
+      networkingEngine?.registerRequestFilter((type: number, request: any) => {
+        const mergedHeaders = {
+          ...CUSTOM_STREAM_HEADERS,
+          ...(authorizedHeaders || {})
+        };
+        if (Object.keys(mergedHeaders).length > 0) {
+          request.headers = {
+            ...(request.headers || {}),
+            ...mergedHeaders
+          };
+        }
+
+        const requestUrl = request.uris?.[0];
+        const requestLabel = requestTypeLabel(type);
+        const urlLabel = getSafeRequestLabel(requestUrl);
+        lastDashRequestRef.current = { type: requestLabel, url: urlLabel };
+        if (typeof requestUrl === 'string') dashRequestTypesRef.current.set(requestUrl, requestLabel);
+
+        if (request.attempt > 1) {
+          console.info('DASH request retry', {
+            requestType: requestLabel,
+            url: urlLabel,
+            attempt: request.attempt
+          });
+        }
+      });
+      networkingEngine?.registerResponseFilter((type: number, response: any) => {
+        const status = Number(response?.status);
+        if (!Number.isInteger(status) || status < 400) return;
+        const requestLabel = requestTypeLabel(type);
+        const urlLabel = getSafeRequestLabel(response.uri);
+        lastDashFailureRef.current = `HTTP ${status} for ${requestLabel} request (${urlLabel}).`;
+        console.error('DASH network request failed', {
+          status,
+          requestType: requestLabel,
+          url: urlLabel,
+          statusText: response.statusText || ''
+        });
+      });
       player.addEventListener('trackschanged', () => {
         setHasCaptions(player.getTextTracks().length > 0);
       });
@@ -495,24 +596,79 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       }
 
       player.configure({
-        drm: drmConfig,
         streaming: {
           bufferingGoal: 10,
           rebufferingGoal: 2,
           stallEnabled: true,
-          ignoreTextStreamFailures: true
+          ignoreTextStreamFailures: true,
+          retryParameters: {
+            maxAttempts: 4,
+            baseDelay: 500,
+            backoffFactor: 2,
+            fuzzFactor: 0.5,
+            timeout: 0
+          }
+        },
+        manifest: {
+          retryParameters: {
+            maxAttempts: 4,
+            baseDelay: 500,
+            backoffFactor: 2,
+            fuzzFactor: 0.5,
+            timeout: 0
+          }
+        },
+        drm: {
+          ...drmConfig,
+          retryParameters: {
+            maxAttempts: 3,
+            baseDelay: 500,
+            backoffFactor: 2,
+            fuzzFactor: 0.5,
+            timeout: 0
+          }
         }
       });
 
+      let networkFailureHandled = false;
+      const stopAfterNetworkError = (detail: any) => {
+        if (networkFailureHandled) return;
+        networkFailureHandled = true;
+        const status = getNetworkErrorStatus(detail);
+        const failedUri = getNetworkErrorUri(detail);
+        const requestUrl = failedUri
+          ? getSafeRequestLabel(failedUri)
+          : lastDashRequestRef.current?.url || 'unknown URL';
+        const failedType = (failedUri && dashRequestTypesRef.current.get(failedUri))
+          || lastDashRequestRef.current?.type
+          || 'DASH';
+        const diagnostic = status
+          ? `HTTP ${status} for ${failedType} request (${requestUrl}).`
+          : lastDashFailureRef.current
+            || `No HTTP status was exposed for the ${failedType} request (${requestUrl}); check CORS, network filtering, or the source's documented authorization flow.`;
+        console.error('Shaka DASH network failure', {
+          code: detail?.code,
+          status: status || 'unavailable',
+          requestType: failedType,
+          requestUrl,
+          lastFailedRequest: diagnostic
+        });
+        video.pause();
+        setIsPlaying(false);
+        setPlaybackError(`${MPD_REQUEST_BLOCKED}:${diagnostic}`);
+      };
+
       player.addEventListener('error', (event: any) => {
         const detail = event.detail;
-        console.error('Shaka Player Error:', detail);
         if (detail?.category === shaka.util.Error.Category.NETWORK) {
-          video.pause();
-          setIsPlaying(false);
-          setPlaybackError(MPD_REQUEST_BLOCKED);
+          stopAfterNetworkError(detail);
           return;
         }
+        console.error('Shaka Player Error:', {
+          code: detail?.code,
+          category: detail?.category,
+          message: detail?.message
+        });
         setPlaybackError(
           `DASH playback error (${detail?.code || 'unknown'}): ${detail?.message || 'Check console for DRM or CORS details.'}`
         );
@@ -529,7 +685,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           video.currentTime = resumePosition;
           resumePositionRef.current = resumePosition;
           resumeOnMetadataRef.current = false;
-          void video.play().catch(() => showToast('Could not start playback.'));
+          void video.play().catch(() => showToastRef.current('Could not start playback.'));
         }
         const tracks = player.getVariantTracks()
           .filter((track: { height?: number }) => Number(track.height) > 0)
@@ -544,9 +700,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         setCaptionsEnabled(textTracks.some((track: { active: boolean }) => track.active));
       } catch (error: any) {
         if (error?.category === shaka.util.Error.Category.NETWORK) {
-          video.pause();
-          setIsPlaying(false);
-          setPlaybackError(MPD_REQUEST_BLOCKED);
+          stopAfterNetworkError(error);
           return;
         }
         throw error;
@@ -560,10 +714,12 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     return () => {
       cancelled = true;
       shakaLoadCompleteRef.current = false;
+      dashRequestTypesRef.current.clear();
+      lastDashRequestRef.current = null;
       if (player) void player.destroy();
       shakaPlayerRef.current = null;
     };
-  }, [isPlaying, playbackUrl, playbackSourceType, authorizedClearKey]);
+  }, [isPlaying, playbackUrl, playbackSourceType, authorizedClearKey, authorizedHeaders]);
 
   const handleShare = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -586,7 +742,8 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         ref={videoContainerRef}
         onPointerMove={revealControls}
         onPointerDown={revealControls}
-        className={`relative aspect-video w-full bg-black flex items-center justify-center overflow-hidden ${isPlaying && !controlsVisible ? 'cursor-none' : ''}`}
+        style={{ aspectRatio: themeOptions.player.playerAspectRatio?.replace(':', '/') || '16/9' }}
+        className={`relative w-full bg-black flex items-center justify-center overflow-hidden ${isPlaying && !controlsVisible ? 'cursor-none' : ''}`}
       >
         {playbackError ? (
           <div className="absolute inset-0">
@@ -635,6 +792,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
               if (!['hls', 'dash'].includes(playbackSourceType)) applyResumePosition(event.currentTarget);
             }}
             onDurationChange={event => {
+              setPlaybackDuration(event.currentTarget.duration || 0);
               if (!['hls', 'dash'].includes(playbackSourceType) || shakaLoadCompleteRef.current) {
                 applyResumePosition(event.currentTarget);
               }
@@ -859,15 +1017,17 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                 >
                   {isMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
                 </button>
-                <button
-                  onClick={handleCaptionsToggle}
-                  className={`rounded-xl p-2 transition-colors hover:bg-white/10 ${captionsEnabled ? 'text-white' : 'text-white/60'}`}
-                  title={hasCaptions ? 'Toggle captions' : 'Check for subtitles'}
-                  aria-label="Toggle captions"
-                  aria-pressed={captionsEnabled}
-                >
-                  <Captions className="h-5 w-5" />
-                </button>
+                {themeOptions.player.enableSubtitles !== false && (
+                  <button
+                    onClick={handleCaptionsToggle}
+                    className={`rounded-xl p-2 transition-colors hover:bg-white/10 ${captionsEnabled ? 'text-white' : 'text-white/60'}`}
+                    title={hasCaptions ? 'Toggle captions' : 'Check for subtitles'}
+                    aria-label="Toggle captions"
+                    aria-pressed={captionsEnabled}
+                  >
+                    <Captions className="h-5 w-5" />
+                  </button>
+                )}
                 <button
                   onClick={() => handlePlaybackRateChange(playbackRate === 2 ? 1 : 2)}
                   className="rounded-xl px-2 py-2 text-xs font-semibold transition-colors hover:bg-white/10"
@@ -888,14 +1048,16 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                 >
                   <Settings className="h-5 w-5" />
                 </button>
-                <button
-                  onClick={() => void toggleFullscreen()}
-                  className="rounded-xl p-2 transition-colors hover:bg-white/10"
-                  title="Fullscreen (F)"
-                  aria-label="Toggle fullscreen"
-                >
-                  <Maximize className="h-5 w-5" />
-                </button>
+                {themeOptions.player.enableFullscreen !== false && (
+                  <button
+                    onClick={() => void toggleFullscreen()}
+                    className="rounded-xl p-2 transition-colors hover:bg-white/10"
+                    title="Fullscreen (F)"
+                    aria-label="Toggle fullscreen"
+                  >
+                    <Maximize className="h-5 w-5" />
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -928,13 +1090,14 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                       setPlaybackUrl('');
                       setAuthorizedSourceType(undefined);
                       setAuthorizedClearKey(undefined);
+                      setAuthorizedHeaders(undefined);
                       setIsPlaying(false);
                       setVideoPaused(true);
                       setPlaybackTime(0);
                       setPlaybackDuration(0);
                       setIsSettingsOpen(false);
                       setQualityTracks([]);
-                      setSelectedQuality('Auto');
+                      setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
                       setPlaybackRate(1);
                       setHasCaptions(false);
                       setCaptionsEnabled(false);
@@ -1049,7 +1212,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       </div>
 
       {themeOptions.ads.playerAdEnabled && (
-        <div 
+        <div
           dangerouslySetInnerHTML={{ __html: themeOptions.ads.playerAdHtml }}
           className="border-t border-[#1a1c23] overflow-hidden"
         />
@@ -1077,15 +1240,20 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             </button>
             <ShieldAlert className="mx-auto mb-3 h-8 w-8 text-[#db6937]" />
             <h3 id="playback-error-title" className="text-lg font-bold text-white">
-              {playbackError === MPD_REQUEST_BLOCKED
+              {playbackError === MPD_REQUEST_BLOCKED || playbackError?.startsWith(`${MPD_REQUEST_BLOCKED}:`)
                 ? 'DASH stream unavailable'
                 : playbackError === 'SUBSCRIPTION_REQUIRED'
                 ? 'Subscription required'
                 : playbackError === 'AUTH_REQUIRED' ? 'Sign in to watch' : 'Playback error'}
             </h3>
             <p id="playback-error-description" className="mt-2 text-sm text-[#b2b1ad]">
-              {playbackError === MPD_REQUEST_BLOCKED
-                ? 'The DASH stream request failed, so playback was stopped. A browser extension, network filter, or server/network issue may be responsible.'
+              {playbackError === MPD_REQUEST_BLOCKED || playbackError?.startsWith(`${MPD_REQUEST_BLOCKED}:`)
+                ? <>
+                    The DASH request failed after Shaka exhausted its retries. Check the browser Network panel for CORS details and verify the source serves every segment URL in its manifest.
+                    {playbackError.startsWith(`${MPD_REQUEST_BLOCKED}:`) && (
+                      <span className="mt-2 block text-xs text-amber-200">{playbackError.slice(MPD_REQUEST_BLOCKED.length + 1)}</span>
+                    )}
+                  </>
                 : playbackError === 'SUBSCRIPTION_REQUIRED'
                 ? 'An active subscription is required to watch movies and series. You can still browse the entire catalog.'
                 : playbackError === 'AUTH_REQUIRED'

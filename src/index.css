@@ -30,7 +30,7 @@
   background: #242832;
 }
 ::-webkit-scrollbar-thumb {
-  background: #4f83d3;
+  background: var(--primary);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
@@ -39,11 +39,11 @@
 
 /* MyFlixer Gradient utilities */
 .bg-gradient-flixer {
-  background: linear-gradient(90deg, #db6937 0%, #6366f1 50%, #4f83d3 100%);
+  background: linear-gradient(90deg, var(--secondary) 0%, var(--accent) 50%, var(--primary) 100%);
 }
 
 .text-gradient-flixer {
-  background: linear-gradient(90deg, #db6937 0%, #818cf8 50%, #4f83d3 100%);
+  background: linear-gradient(90deg, var(--secondary) 0%, var(--accent) 50%, var(--primary) 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
