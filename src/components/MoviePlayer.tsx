@@ -104,6 +104,15 @@ function loadAudioTrackPreference(): AudioTrackPreference | null {
   }
 }
 
+function loadQualityPreference(): string | null {
+  try {
+    const saved = localStorage.getItem('myflixer_quality_preference');
+    return saved === 'Auto' || (saved && /^\d+p$/.test(saved)) ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
 function getAudioTrackPreference(track: ShakaAudioTrack | NativeAudioTrack): AudioTrackPreference {
   return {
     language: track.language || '',
@@ -267,7 +276,12 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const [preferredAudioPreference, setPreferredAudioPreference] = useState(loadAudioTrackPreference);
   const preferredAudioPreferenceRef = useRef(preferredAudioPreference);
   preferredAudioPreferenceRef.current = preferredAudioPreference;
-  const [selectedQuality, setSelectedQuality] = useState<string>(themeOptions.player.defaultQuality || 'Auto');
+  const [qualityPreference, setQualityPreference] = useState(loadQualityPreference);
+  const qualityPreferenceRef = useRef(qualityPreference);
+  qualityPreferenceRef.current = qualityPreference;
+  const [selectedQuality, setSelectedQuality] = useState<string>(
+    qualityPreference || themeOptions.player.defaultQuality || 'Auto'
+  );
   const [playbackRate, setPlaybackRate] = useState(1);
   const [hasCaptions, setHasCaptions] = useState(false);
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
@@ -367,6 +381,13 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           if (audioTrack) player.selectAudioTrack(audioTrack);
         }
       }
+    }
+    qualityPreferenceRef.current = quality;
+    setQualityPreference(quality);
+    try {
+      localStorage.setItem('myflixer_quality_preference', quality);
+    } catch {
+      showToast('Could not save your quality preference.');
     }
     setSelectedQuality(quality);
     setSettingsView('main');
@@ -539,7 +560,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setSettingsView('main');
     setQualityTracks([]);
     setAudioTracks([]);
-    setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
+    setSelectedQuality(qualityPreferenceRef.current || themeOptions.player.defaultQuality || 'Auto');
     setPlaybackRate(1);
     setHasCaptions(false);
     setCaptionsEnabled(false);
@@ -598,7 +619,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setSettingsView('main');
     setQualityTracks([]);
     setAudioTracks([]);
-    setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
+    setSelectedQuality(qualityPreferenceRef.current || themeOptions.player.defaultQuality || 'Auto');
     setPlaybackRate(1);
     setHasCaptions(false);
     setCaptionsEnabled(false);
@@ -884,6 +905,28 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           if (!tracksByHeight.has(track.height)) tracksByHeight.set(track.height, { id: track.id, height: track.height });
         });
         setQualityTracks(Array.from(tracksByHeight.values()));
+        const preferredQuality = qualityPreferenceRef.current || themeOptions.player.defaultQuality || 'Auto';
+        if (preferredQuality !== 'Auto') {
+          const preferredHeight = Number.parseInt(preferredQuality, 10);
+          const preferredTrack = tracksByHeight.get(preferredHeight);
+          if (preferredTrack) {
+            const variant = player.getVariantTracks().find((track: { id: number }) => track.id === preferredTrack.id);
+            if (variant) {
+              player.configure({ abr: { enabled: false } });
+              player.selectVariantTrack(variant, true);
+              const audioPreference = preferredAudioPreferenceRef.current;
+              if (audioPreference) {
+                player.configure({ preferredAudio: [toShakaAudioPreference(audioPreference)] });
+                const audioTrack = findPreferredAudioTrack(player.getAudioTracks(), audioPreference);
+                if (audioTrack) player.selectAudioTrack(audioTrack);
+              }
+            }
+          } else {
+            setSelectedQuality('Auto');
+          }
+        } else {
+          setSelectedQuality('Auto');
+        }
         updateAudioTracks();
         const textTracks = player.getTextTracks();
         setHasCaptions(textTracks.length > 0);
@@ -1315,7 +1358,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                       setIsSettingsOpen(false);
                       setQualityTracks([]);
                       setAudioTracks([]);
-                      setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
+                      setSelectedQuality(qualityPreferenceRef.current || themeOptions.player.defaultQuality || 'Auto');
                       setPlaybackRate(1);
                       setHasCaptions(false);
                       setCaptionsEnabled(false);
