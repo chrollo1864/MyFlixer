@@ -171,6 +171,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return [];
     }
   });
+  const watchHistoryRef = useRef(watchHistory);
+  watchHistoryRef.current = watchHistory;
 
   // Load selected movie when its ID or slug changes.
   useEffect(() => {
@@ -180,12 +182,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!active) return;
         const playableSeasons = movie?.seasons || [];
         setSelectedMovie(movie ? { ...movie, seasons: playableSeasons } : null);
-        setSelectedSeasonNumber(playableSeasons[0]?.seasonNumber || 1);
-        if (playableSeasons.length > 0) {
-          setSelectedEpisodeNumber(playableSeasons[0].episodes[0]?.episodeNumber || 1);
-        } else {
-          setSelectedEpisodeNumber(1);
-        }
+        const lastWatchedEpisode = movie?.type === 'tv'
+          ? watchHistoryRef.current.find(entry =>
+            entry.movieId === movie.id
+            && Number.isInteger(entry.season)
+            && Number.isInteger(entry.episode))
+          : undefined;
+        const selectedSeason = playableSeasons.find(season => season.seasonNumber === lastWatchedEpisode?.season)
+          || playableSeasons[0];
+        const selectedEpisode = selectedSeason?.episodes.find(episode => episode.episodeNumber === lastWatchedEpisode?.episode)
+          || selectedSeason?.episodes[0];
+        setSelectedSeasonNumber(selectedSeason?.seasonNumber || 1);
+        setSelectedEpisodeNumber(selectedEpisode?.episodeNumber || 1);
         if (movie) {
           const slug = movie.slug || movie.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
           window.history.replaceState(null, '', `/${movie.type}/${encodeURIComponent(slug)}`);

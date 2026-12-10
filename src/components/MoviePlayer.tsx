@@ -44,6 +44,36 @@ const MPD_REQUEST_BLOCKED = 'MPD_REQUEST_BLOCKED';
 // preflight-triggering custom headers directly to upstream CDNs.
 const CUSTOM_STREAM_HEADERS: Record<string, string> = {};
 
+interface NativeAudioTrack {
+  id: string;
+  label: string;
+  language: string;
+  enabled: boolean;
+}
+
+interface ShakaAudioTrack {
+  active: boolean;
+  language: string;
+  label?: string | null;
+  roles?: string[];
+  channelsCount?: number;
+}
+
+type AudioTrackOption =
+  | { id: string; label: string; active: boolean; source: 'shaka'; track: ShakaAudioTrack }
+  | { id: string; label: string; active: boolean; source: 'native'; track: NativeAudioTrack };
+
+type NativeVideoElement = HTMLVideoElement & {
+  audioTracks?: ArrayLike<NativeAudioTrack>;
+};
+
+function getAudioTrackLabel(track: { label?: string | null; language?: string | null }, index: number): string {
+  const label = track.label?.trim();
+  if (label) return label;
+  const language = track.language?.trim();
+  return language && language !== 'und' ? language.toUpperCase() : `Audio ${index + 1}`;
+}
+
 function getSafeRequestLabel(uri: unknown): string {
   if (typeof uri !== 'string') return 'unknown URL';
   try {
@@ -167,8 +197,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const [playbackDuration, setPlaybackDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsView, setSettingsView] = useState<'main' | 'quality' | 'speed'>('main');
+  const [settingsView, setSettingsView] = useState<'main' | 'quality' | 'speed' | 'audio'>('main');
   const [qualityTracks, setQualityTracks] = useState<Array<{ id: number; height: number }>>([]);
+  const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [selectedQuality, setSelectedQuality] = useState<string>(themeOptions.player.defaultQuality || 'Auto');
   const [playbackRate, setPlaybackRate] = useState(1);
   const [hasCaptions, setHasCaptions] = useState(false);
@@ -305,6 +336,39 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setSettingsView('main');
   };
 
+  const refreshNativeAudioTracks = (video: HTMLVideoElement) => {
+    const tracks = (video as NativeVideoElement).audioTracks;
+    setAudioTracks(tracks
+      ? Array.from(tracks).map((track, index) => ({
+        id: `native-${index}`,
+        label: getAudioTrackLabel(track, index),
+        active: track.enabled,
+        source: 'native' as const,
+        track
+      }))
+      : []);
+  };
+
+  const handleAudioTrackChange = (trackId: string) => {
+    const selectedTrack = audioTracks.find(track => track.id === trackId);
+    if (!selectedTrack) return;
+    if (selectedTrack.source === 'shaka') {
+      shakaPlayerRef.current?.selectAudioTrack(selectedTrack.track);
+    } else {
+      const tracks = (videoRef.current as NativeVideoElement | null)?.audioTracks;
+      if (tracks) {
+        Array.from(tracks).forEach(track => {
+          track.enabled = track === selectedTrack.track;
+        });
+      }
+    }
+    setAudioTracks(current => current.map(track => ({
+      ...track,
+      active: track.id === trackId
+    })));
+    setSettingsView('main');
+  };
+
   const toggleFullscreen = useCallback(async () => {
     if (themeOptions.player.enableFullscreen === false) return;
     const container = videoContainerRef.current;
@@ -376,6 +440,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setIsSettingsOpen(false);
     setSettingsView('main');
     setQualityTracks([]);
+    setAudioTracks([]);
     setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
     setPlaybackRate(1);
     setHasCaptions(false);
@@ -434,6 +499,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     setIsSettingsOpen(false);
     setSettingsView('main');
     setQualityTracks([]);
+    setAudioTracks([]);
     setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
     setPlaybackRate(1);
     setHasCaptions(false);
@@ -441,7 +507,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
     try {
       if (resume && currentUser) {
         const saved = await api.getPlaybackProgress(movie.id, movie.type === 'tv' ? activeSeasonNumber : undefined, movie.type === 'tv' ? activeEpisodeNumber : undefined).catch(() => null);
-        resumePositionRef.current = saved?.positionSeconds ?? null;
+        resumePositionRef.current = saved && Number.isFinite(saved.positionSeconds) && saved.positionSeconds > 0
+          ? saved.positionSeconds
+          : null;
       } else resumePositionRef.current = null;
       const authorizedUrl = await api.authorizePlayback(
         movie.id,
@@ -673,6 +741,17 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           `DASH playback error (${detail?.code || 'unknown'}): ${detail?.message || 'Check console for DRM or CORS details.'}`
         );
       });
+      const updateAudioTracks = () => {
+        const tracks: ShakaAudioTrack[] = player.getAudioTracks();
+        setAudioTracks(tracks.map((track, index) => ({
+          id: `shaka-${index}`,
+          label: getAudioTrackLabel(track, index),
+          active: track.active,
+          source: 'shaka',
+          track
+        })));
+      };
+      player.addEventListener('audiotrackschanged', updateAudioTracks);
 
       try {
         const resumePosition = resumeOnMetadataRef.current && resumePositionRef.current !== null
@@ -695,6 +774,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
           if (!tracksByHeight.has(track.height)) tracksByHeight.set(track.height, { id: track.id, height: track.height });
         });
         setQualityTracks(Array.from(tracksByHeight.values()));
+        updateAudioTracks();
         const textTracks = player.getTextTracks();
         setHasCaptions(textTracks.length > 0);
         setCaptionsEnabled(textTracks.some((track: { active: boolean }) => track.active));
@@ -785,6 +865,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
             onVolumeChange={event => setIsMuted(event.currentTarget.muted)}
             onLoadedMetadata={event => {
               setPlaybackDuration(event.currentTarget.duration || 0);
+              if (!['hls', 'dash'].includes(playbackSourceType)) refreshNativeAudioTracks(event.currentTarget);
               const shakaTracks = shakaPlayerRef.current?.getTextTracks();
               setHasCaptions(shakaTracks
                 ? shakaTracks.length > 0
@@ -911,6 +992,17 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                       <span>Quality</span>
                       <span className="text-white/70">{selectedQuality}</span>
                     </button>
+                    {audioTracks.length > 1 && (
+                      <button
+                        onClick={() => setSettingsView('audio')}
+                        className="flex w-full items-center justify-between border-t border-white/10 px-4 py-3 text-left text-xs hover:bg-white/10"
+                      >
+                        <span>Audio track</span>
+                        <span className="max-w-24 truncate text-white/70">
+                          {audioTracks.find(track => track.active)?.label || 'Select'}
+                        </span>
+                      </button>
+                    )}
                     <button
                       onClick={() => setSettingsView('speed')}
                       className="flex w-full items-center justify-between border-t border-white/10 px-4 py-3 text-left text-xs hover:bg-white/10"
@@ -926,7 +1018,11 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                       className="flex w-full items-center gap-2 border-b border-white/10 px-4 py-3 text-left text-xs font-semibold hover:bg-white/10"
                     >
                       <ChevronLeft className="h-4 w-4" />
-                      {settingsView === 'quality' ? 'Quality' : 'Playback speed'}
+                      {settingsView === 'quality'
+                        ? 'Quality'
+                        : settingsView === 'audio'
+                          ? 'Audio track'
+                          : 'Playback speed'}
                     </button>
                     {settingsView === 'quality' ? (
                       <>
@@ -948,6 +1044,17 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                           </button>
                         ))}
                       </>
+                    ) : settingsView === 'audio' ? (
+                      audioTracks.map(track => (
+                        <button
+                          key={track.id}
+                          onClick={() => handleAudioTrackChange(track.id)}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-xs hover:bg-white/10"
+                        >
+                          <span className="w-4">{track.active ? <Check className="h-4 w-4" /> : null}</span>
+                          <span className="truncate">{track.label}</span>
+                        </button>
+                      ))
                     ) : (
                       [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(rate => (
                         <button
@@ -1097,6 +1204,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
                       setPlaybackDuration(0);
                       setIsSettingsOpen(false);
                       setQualityTracks([]);
+                      setAudioTracks([]);
                       setSelectedQuality(themeOptions.player.defaultQuality || 'Auto');
                       setPlaybackRate(1);
                       setHasCaptions(false);
