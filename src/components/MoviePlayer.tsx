@@ -57,6 +57,15 @@ interface ShakaAudioTrack {
   label?: string | null;
   roles?: string[];
   channelsCount?: number;
+  spatialAudio?: boolean;
+}
+
+interface AudioTrackPreference {
+  language: string;
+  label: string;
+  role: string;
+  channelCount: number;
+  spatialAudio: boolean;
 }
 
 type AudioTrackOption =
@@ -72,6 +81,61 @@ function getAudioTrackLabel(track: { label?: string | null; language?: string | 
   if (label) return label;
   const language = track.language?.trim();
   return language && language !== 'und' ? language.toUpperCase() : `Audio ${index + 1}`;
+}
+
+function loadAudioTrackPreference(): AudioTrackPreference | null {
+  try {
+    const saved = localStorage.getItem('myflixer_audio_track_preference');
+    if (!saved) return null;
+    const preference: unknown = JSON.parse(saved);
+    if (!preference || typeof preference !== 'object' || !('language' in preference)
+      || typeof preference.language !== 'string') return null;
+    return {
+      language: preference.language,
+      label: 'label' in preference && typeof preference.label === 'string' ? preference.label : '',
+      role: 'role' in preference && typeof preference.role === 'string' ? preference.role : '',
+      channelCount: 'channelCount' in preference && typeof preference.channelCount === 'number'
+        ? preference.channelCount
+        : 0,
+      spatialAudio: 'spatialAudio' in preference && preference.spatialAudio === true
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getAudioTrackPreference(track: ShakaAudioTrack | NativeAudioTrack): AudioTrackPreference {
+  return {
+    language: track.language || '',
+    label: track.label?.trim() || '',
+    role: 'roles' in track ? track.roles?.[0] || '' : '',
+    channelCount: 'channelsCount' in track ? track.channelsCount || 0 : 0,
+    spatialAudio: 'spatialAudio' in track ? track.spatialAudio === true : false
+  };
+}
+
+function findPreferredAudioTrack<T extends { language: string; label?: string | null; roles?: string[] }>(
+  tracks: T[],
+  preference: AudioTrackPreference
+): T | undefined {
+  const normalize = (value: string) => value.trim().toLowerCase();
+  const language = normalize(preference.language);
+  const label = normalize(preference.label);
+  const sameLanguage = (track: T) => language && normalize(track.language) === language;
+  const sameLabel = (track: T) => label && normalize(track.label || '') === label;
+  return tracks.find(track => sameLanguage(track) && sameLabel(track))
+    || tracks.find(sameLabel)
+    || (preference.role
+      ? tracks.find(track => sameLanguage(track) && track.roles?.includes(preference.role))
+      : undefined)
+    || tracks.find(sameLanguage)
+}
+
+function toShakaAudioPreference(preference: AudioTrackPreference) {
+  return {
+    ...preference,
+    codec: ''
+  };
 }
 
 function getSafeRequestLabel(uri: unknown): string {
@@ -200,6 +264,9 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
   const [settingsView, setSettingsView] = useState<'main' | 'quality' | 'speed' | 'audio'>('main');
   const [qualityTracks, setQualityTracks] = useState<Array<{ id: number; height: number }>>([]);
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
+  const [preferredAudioPreference, setPreferredAudioPreference] = useState(loadAudioTrackPreference);
+  const preferredAudioPreferenceRef = useRef(preferredAudioPreference);
+  preferredAudioPreferenceRef.current = preferredAudioPreference;
   const [selectedQuality, setSelectedQuality] = useState<string>(themeOptions.player.defaultQuality || 'Auto');
   const [playbackRate, setPlaybackRate] = useState(1);
   const [hasCaptions, setHasCaptions] = useState(false);
@@ -283,13 +350,22 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
   const handleQualityChange = (quality: string, trackId?: number) => {
     const player = shakaPlayerRef.current;
+    const preferredAudio = preferredAudioPreferenceRef.current;
     if (quality === 'Auto') {
-      player?.configure({ abr: { enabled: true } });
+      player?.configure({
+        abr: { enabled: true },
+        ...(preferredAudio ? { preferredAudio: [toShakaAudioPreference(preferredAudio)] } : {})
+      });
     } else if (player && trackId !== undefined) {
       const track = player.getVariantTracks().find((item: { id: number }) => item.id === trackId);
       if (track) {
         player.configure({ abr: { enabled: false } });
         player.selectVariantTrack(track, true);
+        if (preferredAudio) {
+          player.configure({ preferredAudio: [toShakaAudioPreference(preferredAudio)] });
+          const audioTrack = findPreferredAudioTrack(player.getAudioTracks(), preferredAudio);
+          if (audioTrack) player.selectAudioTrack(audioTrack);
+        }
       }
     }
     setSelectedQuality(quality);
@@ -338,7 +414,7 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
   const refreshNativeAudioTracks = (video: HTMLVideoElement) => {
     const tracks = (video as NativeVideoElement).audioTracks;
-    setAudioTracks(tracks
+    const options: AudioTrackOption[] = tracks
       ? Array.from(tracks).map((track, index) => ({
         id: `native-${index}`,
         label: getAudioTrackLabel(track, index),
@@ -346,14 +422,36 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
         source: 'native' as const,
         track
       }))
-      : []);
+      : [];
+    const preferredAudio = preferredAudioPreferenceRef.current;
+    const preferredTrack = preferredAudio
+      ? findPreferredAudioTrack(options.map(option => option.track), preferredAudio)
+      : undefined;
+    if (preferredTrack) {
+      Array.from(tracks || []).forEach(track => {
+        track.enabled = track === preferredTrack;
+      });
+      options.forEach(option => {
+        if (option.source === 'native') option.active = option.track === preferredTrack;
+      });
+    }
+    setAudioTracks(options);
   };
 
   const handleAudioTrackChange = (trackId: string) => {
     const selectedTrack = audioTracks.find(track => track.id === trackId);
     if (!selectedTrack) return;
+    const preference = getAudioTrackPreference(selectedTrack.track);
+    preferredAudioPreferenceRef.current = preference;
+    setPreferredAudioPreference(preference);
+    try {
+      localStorage.setItem('myflixer_audio_track_preference', JSON.stringify(preference));
+    } catch {
+      showToast('Could not save your audio preference.');
+    }
     if (selectedTrack.source === 'shaka') {
       shakaPlayerRef.current?.selectAudioTrack(selectedTrack.track);
+      shakaPlayerRef.current?.configure({ preferredAudio: [toShakaAudioPreference(preference)] });
     } else {
       const tracks = (videoRef.current as NativeVideoElement | null)?.audioTracks;
       if (tracks) {
@@ -601,6 +699,10 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
 
       player = new shaka.Player(video);
       shakaPlayerRef.current = player;
+      const preferredAudio = preferredAudioPreferenceRef.current;
+      if (preferredAudio) {
+        player.configure({ preferredAudio: [toShakaAudioPreference(preferredAudio)] });
+      }
       const requestTypes = shaka.net.NetworkingEngine.RequestType;
       const requestTypeLabel = (type: number) => Object.keys(requestTypes)
         .find(key => requestTypes[key] === type) || `request-${type}`;
@@ -743,6 +845,14 @@ export const MoviePlayer: React.FC<MoviePlayerProps> = ({
       });
       const updateAudioTracks = () => {
         const tracks: ShakaAudioTrack[] = player.getAudioTracks();
+        const preferredAudio = preferredAudioPreferenceRef.current;
+        const preferredTrack = preferredAudio
+          ? findPreferredAudioTrack(tracks, preferredAudio)
+          : undefined;
+        if (preferredAudio && preferredTrack && !preferredTrack.active) {
+          player.selectAudioTrack(preferredTrack);
+          player.configure({ preferredAudio: [toShakaAudioPreference(preferredAudio)] });
+        }
         setAudioTracks(tracks.map((track, index) => ({
           id: `shaka-${index}`,
           label: getAudioTrackLabel(track, index),
